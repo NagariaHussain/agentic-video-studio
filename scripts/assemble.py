@@ -123,8 +123,8 @@ def render_cut_segment(
     if mode == "single" and layout in ("pip", "screen_only", "split"):
         layout = "source"
 
-    # Build audio filter for this segment (from mastered clean WAV)
-    af_parts = [f"atrim=start={start:.4f}:end={end:.4f}", "asetpts=PTS-STARTPTS"]
+    # Build audio filter for this segment (from mastered clean WAV; input is fast-sought via -ss/-t)
+    af_parts = [f"atrim=start=0:end={src_dur:.4f}", "asetpts=PTS-STARTPTS"]
     if abs(speed - 1.0) > 1e-3:
         af_parts.append(atempo_chain(speed))
     if fade_s > 0.002:
@@ -133,22 +133,23 @@ def render_cut_segment(
     af_expr = ",".join(af_parts)
 
     pts_expr = f"(PTS-STARTPTS)/{speed:.5f}" if abs(speed - 1.0) > 1e-3 else "PTS-STARTPTS"
+    in_seek = ["-ss", f"{start:.4f}", "-t", f"{src_dur + 0.15:.4f}"]
 
     def scale_fill(label_in: str, w: int, h: int, z: float, label_out: str) -> str:
         sw = int(round(w * z / 2.0) * 2)
         sh = int(round(h * z / 2.0) * 2)
         return (
-            f"[{label_in}]trim=start={start:.4f}:end={end:.4f},setpts={pts_expr},"
+            f"[{label_in}]trim=start=0:end={src_dur:.4f},setpts={pts_expr},"
             f"fps={fps},scale={sw}:{sh}:force_original_aspect_ratio=increase,"
             f"crop={w}:{h},setsar=1[{label_out}]"
         )
 
     if layout in ("talking_head", "source"):
         fc = f"{scale_fill('0:v', cw, ch, zoom, 'vout')};[1:a]{af_expr}[aout]"
-        inputs = ["-i", str(cam_path), "-i", str(audio_wav)]
+        inputs = [*in_seek, "-i", str(cam_path), *in_seek, "-i", str(audio_wav)]
     elif layout == "screen_only":
         fc = f"{scale_fill('0:v', cw, ch, zoom, 'vout')};[1:a]{af_expr}[aout]"
-        inputs = ["-i", str(screen_path), "-i", str(audio_wav)]
+        inputs = [*in_seek, "-i", str(screen_path), *in_seek, "-i", str(audio_wav)]
     elif layout == "split":
         left_w = int(round(cw * 0.68 / 2.0) * 2)
         right_w = cw - left_w
@@ -160,7 +161,7 @@ def render_cut_segment(
                 f"[2:a]{af_expr}[aout]",
             ]
         )
-        inputs = ["-i", str(screen_path), "-i", str(cam_path), "-i", str(audio_wav)]
+        inputs = [*in_seek, "-i", str(screen_path), *in_seek, "-i", str(cam_path), *in_seek, "-i", str(audio_wav)]
     else:  # "pip" (screen + rounded talking-head bubble with brand accent border)
         pw, ph = int(brand["pip"]["width"]), int(brand["pip"]["height"])
         bw = int(brand["pip"]["border_width"])
@@ -178,10 +179,13 @@ def render_cut_segment(
             ]
         )
         inputs = [
+            *in_seek,
             "-i",
             str(screen_path),
+            *in_seek,
             "-i",
             str(cam_path),
+            *in_seek,
             "-i",
             str(audio_wav),
             "-loop",
