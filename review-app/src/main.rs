@@ -18,11 +18,12 @@ use core_foundation::base::TCFType;
 #[cfg(target_os = "macos")]
 use core_video::pixel_buffer::CVPixelBuffer;
 use gpui::{
-    App, Application, Bounds, ClipboardItem, Context, CursorStyle, Entity, FocusHandle, Focusable,
-    Global, KeyBinding, Menu, MenuItem, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ObjectFit, PathBuilder, PathPromptOptions, Pixels, SharedString, SystemMenuType,
-    TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowHandle, WindowOptions, actions,
-    canvas, div, fill, point, prelude::*, px, rgb, rgba, size, surface,
+    App, Application, Bounds, ClipboardItem, Context, CursorStyle, Div, Entity, FocusHandle,
+    Focusable, Global, KeyBinding, Menu, MenuItem, ModifiersChangedEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PathBuilder, PathPromptOptions,
+    Pixels, SharedString, SystemMenuType, TitlebarOptions, Window, WindowBounds, WindowControlArea,
+    WindowHandle, WindowOptions, actions, canvas, div, fill, point, prelude::*, px, rgb, rgba,
+    size, surface,
 };
 
 use db::{ReviewDb, VideoRecord};
@@ -211,6 +212,7 @@ struct ReviewApp {
     // UI state
     theme_mode: ThemeMode,
     sidebar_tab: SidebarTab,
+    cmd_held: bool,
     focus_handle: FocusHandle,
 }
 
@@ -246,6 +248,15 @@ impl ReviewApp {
                 }
             },
         )
+        .detach();
+
+        cx.observe_window_activation(window, |this, window, cx| {
+            let held = window.is_window_active() && window.modifiers().platform;
+            if this.cmd_held != held {
+                this.cmd_held = held;
+                cx.notify();
+            }
+        })
         .detach();
 
         // 60fps playback + frame pump for active tab
@@ -286,6 +297,7 @@ impl ReviewApp {
             range_anchor_sec: None,
             theme_mode: ThemeMode::Dark,
             sidebar_tab: SidebarTab::Feedback,
+            cmd_held: false,
             focus_handle,
         }
     }
@@ -659,13 +671,33 @@ impl ReviewApp {
         {
             let tab = self.active_tab_mut();
             tab.pause();
-            tab.locked_start_sec = Some(tab.current_time);
-            tab.locked_end_sec = None;
+            let has_range = match (tab.locked_start_sec, tab.locked_end_sec) {
+                (Some(s), Some(e)) => e > s + 0.05,
+                _ => false,
+            };
+            if !has_range {
+                tab.locked_start_sec = Some(tab.current_time);
+                tab.locked_end_sec = None;
+            }
         }
         self.sidebar_tab = SidebarTab::Feedback;
         let input_focus = self.comment_input.read(cx).focus_handle(cx);
         window.focus(&input_focus);
         cx.notify();
+    }
+
+    fn kbd_badge(text: impl Into<SharedString>, active: bool, t: &ShadcnTheme) -> Div {
+        div()
+            .px_1()
+            .py(px(1.0))
+            .rounded(px(4.0))
+            .bg(if active { rgba(0x5b9dff26) } else { t.secondary })
+            .border_1()
+            .border_color(if active { rgb(0x5b9dff) } else { t.border })
+            .text_size(px(10.0))
+            .line_height(px(12.0))
+            .text_color(if active { rgb(0x5b9dff) } else { t.foreground })
+            .child(text.into())
     }
 
     fn refresh_db_lists(&mut self) {
@@ -906,6 +938,9 @@ impl ReviewApp {
                                         .bg(rgb(0x5b9dff)),
                                 )
                             })
+                            .when(self.cmd_held && idx < 9, |el| {
+                                el.child(Self::kbd_badge(format!("⌘{}", idx + 1), is_active, &t))
+                            })
                             .child(
                                 div()
                                     .text_size(px(12.0))
@@ -963,7 +998,10 @@ impl ReviewApp {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_video_dialog(window, cx);
                             }))
-                            .child("+ New Tab"),
+                            .child("+ New Tab")
+                            .when(self.cmd_held, |el| {
+                                el.child(Self::kbd_badge("⌘T", false, &t))
+                            }),
                     )
                     // Draggable empty titlebar spacer
                     .child(
@@ -1024,6 +1062,9 @@ impl ReviewApp {
                             .child(
                                 div()
                                     .id("theme-toggle-btn")
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
                                     .px_2()
                                     .py_0p5()
                                     .rounded_md()
@@ -1038,11 +1079,17 @@ impl ReviewApp {
                                     .child(match self.theme_mode {
                                         ThemeMode::Dark => "Light",
                                         ThemeMode::Light => "Dark",
+                                    })
+                                    .when(self.cmd_held, |el| {
+                                        el.child(Self::kbd_badge("⌘⇧D", false, &t))
                                     }),
                             )
                             .child(
                                 div()
                                     .id("copy-prompt-btn")
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
                                     .px_2p5()
                                     .py_0p5()
                                     .rounded_md()
@@ -1064,6 +1111,18 @@ impl ReviewApp {
                                         SharedString::from("Copied")
                                     } else {
                                         SharedString::from(format!("Copy Prompt ({open_count})"))
+                                    })
+                                    .when(self.cmd_held && !copied, |el| {
+                                        el.child(
+                                            div()
+                                                .px_1()
+                                                .py(px(1.0))
+                                                .rounded(px(4.0))
+                                                .bg(rgba(0x00000028))
+                                                .text_size(px(10.0))
+                                                .line_height(px(12.0))
+                                                .child("⌘⇧C"),
+                                        )
                                     }),
                             ),
                     ),
@@ -1517,7 +1576,10 @@ impl ReviewApp {
                                 this.begin_comment(window, cx);
                             }))
                             .child(div().size(px(7.0)).rounded_full().bg(t.warning))
-                            .child(format!("Comment @ {}", format_timecode(tab.current_time))),
+                            .child(format!("Comment @ {}", format_timecode(tab.current_time)))
+                            .when(self.cmd_held, |el| {
+                                el.child(Self::kbd_badge("⌘/", false, &t))
+                            }),
                     ),
             )
     }
@@ -2074,7 +2136,8 @@ impl Focusable for ReviewApp {
 }
 
 impl Render for ReviewApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.cmd_held = window.is_window_active() && window.modifiers().platform;
         let t = self.theme();
         div()
             .flex()
@@ -2084,6 +2147,12 @@ impl Render for ReviewApp {
             .text_color(t.foreground)
             .key_context("ReviewWorkspace")
             .track_focus(&self.focus_handle)
+            .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, _, cx| {
+                if this.cmd_held != ev.modifiers.platform {
+                    this.cmd_held = ev.modifiers.platform;
+                    cx.notify();
+                }
+            }))
             .on_action(cx.listener(Self::toggle_play_action))
             .on_action(cx.listener(Self::start_comment_action))
             .on_action(cx.listener(|this, _: &ShuttleReverse, _, cx| this.shuttle_reverse(cx)))
@@ -2261,6 +2330,8 @@ fn main() {
             KeyBinding::new("shift-right", SeekForward10, ws),
             KeyBinding::new("c", StartComment, ws),
             KeyBinding::new("m", StartComment, ws),
+            KeyBinding::new("enter", StartComment, ws),
+            KeyBinding::new("cmd-/", StartComment, None),
             KeyBinding::new("cmd-o", OpenVideoTab, None),
             KeyBinding::new("cmd-t", OpenVideoTab, None),
             KeyBinding::new("cmd-w", CloseActiveTab, None),
