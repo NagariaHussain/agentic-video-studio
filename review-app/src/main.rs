@@ -42,9 +42,16 @@ actions!(
         SeekForward2,
         SeekBack10,
         SeekForward10,
-        SeekBack5,
-        SeekForward5,
-        PausePlayback,
+        StepFrameBack,
+        StepFrameForward,
+        ShuttleReverse,
+        ShuttleStop,
+        ShuttleForward,
+        SpeedDown,
+        SpeedUp,
+        MarkIn,
+        MarkOut,
+        JumpStart,
         StartComment,
         OpenVideoTab,
         CloseActiveTab,
@@ -190,9 +197,10 @@ struct ReviewApp {
     selected_tag_idx: usize,
     copied_until: Option<Instant>,
 
-    // Play/Pause HUD overlay state
+    // Play/Pause / Shuttle HUD overlay state
     hud_until: Option<Instant>,
     hud_playing: bool,
+    hud_label: Option<String>,
 
     // Timeline scrubbing & Shift+Drag range selection state
     scrubber_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -271,6 +279,7 @@ impl ReviewApp {
             copied_until: None,
             hud_until: None,
             hud_playing: false,
+            hud_label: None,
             scrubber_bounds: Rc::new(Cell::new(Bounds::default())),
             is_scrubbing: false,
             is_range_selecting: false,
@@ -393,6 +402,7 @@ impl ReviewApp {
         if let Some(until) = self.hud_until {
             if now >= until {
                 self.hud_until = None;
+                self.hud_label = None;
                 dirty = true;
             }
         }
@@ -441,15 +451,180 @@ impl ReviewApp {
         }
     }
 
+    fn flash_hud(&mut self, playing: bool, label: impl Into<String>) {
+        self.hud_playing = playing;
+        self.hud_label = Some(label.into());
+        self.hud_until = Some(Instant::now() + Duration::from_millis(750));
+    }
+
     fn toggle_playback(&mut self, cx: &mut Context<Self>) {
-        let tab = self.active_tab_mut();
-        if let Some(player) = &tab.player {
-            let playing = player.toggle_play();
-            tab.is_playing = playing;
-            self.hud_playing = playing;
-            self.hud_until = Some(Instant::now() + Duration::from_millis(650));
+        let mut new_playing = None;
+        let mut active_speed = 1.0f32;
+        if let Some(player) = &mut self.active_tab_mut().player {
+            if player.is_playing() {
+                player.pause();
+                new_playing = Some(false);
+            } else {
+                active_speed = player.rate();
+                player.play();
+                new_playing = Some(true);
+            }
+        }
+        if let Some(playing) = new_playing {
+            self.active_tab_mut().is_playing = playing;
+            let t = self.active_tab().current_time;
+            if playing {
+                self.flash_hud(true, format!("Playing {active_speed:.2}x · {}", format_timecode(t)));
+            } else {
+                self.flash_hud(false, format!("Paused · {}", format_timecode(t)));
+            }
             cx.notify();
         }
+    }
+
+    /// NLE L key: start forward playback at 1.0x, or step up 1.0x -> 1.5x -> 2.0x -> 3.0x -> 4.0x
+    fn shuttle_forward(&mut self, cx: &mut Context<Self>) {
+        let steps: &[f32] = &[1.0, 1.5, 2.0, 3.0, 4.0];
+        let next_rate = if let Some(player) = &mut self.active_tab_mut().player {
+            let cur = player.active_rate();
+            let target = if cur <= 0.05 {
+                1.0
+            } else {
+                steps
+                    .iter()
+                    .copied()
+                    .find(|&r| r > cur + 0.05)
+                    .unwrap_or(4.0)
+            };
+            player.shuttle(target);
+            Some(target)
+        } else {
+            None
+        };
+        if let Some(r) = next_rate {
+            self.active_tab_mut().is_playing = true;
+            self.flash_hud(true, format!("Forward {r:.1}x"));
+            cx.notify();
+        }
+    }
+
+    /// NLE J key: reverse shuttle -1.0x -> -2.0x -> -4.0x (falls back to -5s jump if codec rejects reverse)
+    fn shuttle_reverse(&mut self, cx: &mut Context<Self>) {
+        let steps: &[f32] = &[-1.0, -2.0, -4.0];
+        let result = if let Some(player) = &mut self.active_tab_mut().player {
+            let cur = player.active_rate();
+            let target = if cur >= -0.05 {
+                -1.0
+            } else {
+                steps
+                    .iter()
+                    .copied()
+                    .find(|&r| r < cur - 0.05)
+                    .unwrap_or(-4.0)
+            };
+            if player.shuttle(target) {
+                Some(Ok(target))
+            } else {
+                Some(Err(()))
+            }
+        } else {
+            None
+        };
+        match result {
+            Some(Ok(r)) => {
+                self.active_tab_mut().is_playing = true;
+                self.flash_hud(true, format!("Reverse {:.1}x", r.abs()));
+                cx.notify();
+            }
+            Some(Err(())) => {
+                self.seek_by(-5.0, cx);
+                self.flash_hud(false, "Jump -5s");
+                cx.notify();
+            }
+            None => {}
+        }
+    }
+
+    /// NLE K key: pause and reset speed back to 1.0x
+    fn shuttle_stop(&mut self, cx: &mut Context<Self>) {
+        if let Some(player) = &mut self.active_tab_mut().player {
+            player.pause();
+            player.set_rate(1.0);
+        }
+        self.active_tab_mut().is_playing = false;
+        let t = self.active_tab().current_time;
+        self.flash_hud(false, format!("Paused · {}", format_timecode(t)));
+        cx.notify();
+    }
+
+    fn step_speed(&mut self, dir: i32, cx: &mut Context<Self>) {
+        let speeds: &[f32] = &[0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
+        let new_rate = if let Some(player) = &mut self.active_tab_mut().player {
+            let cur = player.rate();
+            let idx = speeds
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| (*a - cur).abs().total_cmp(&(*b - cur).abs()))
+                .map(|(i, _)| i)
+                .unwrap_or(2);
+            let next_idx = if dir > 0 {
+                (idx + 1).min(speeds.len() - 1)
+            } else {
+                idx.saturating_sub(1)
+            };
+            let target = speeds[next_idx];
+            player.set_rate(target);
+            Some(target)
+        } else {
+            None
+        };
+        if let Some(r) = new_rate {
+            let playing = self.active_tab().is_playing;
+            self.flash_hud(playing, format!("Speed {r}x"));
+            cx.notify();
+        }
+    }
+
+    fn step_frame(&mut self, frames: f64, cx: &mut Context<Self>) {
+        self.active_tab_mut().pause();
+        self.seek_by(frames / 30.0, cx);
+    }
+
+    fn mark_in(&mut self, cx: &mut Context<Self>) {
+        let t = self.active_tab().current_time;
+        {
+            let tab = self.active_tab_mut();
+            tab.locked_start_sec = Some(t);
+            if let Some(end) = tab.locked_end_sec {
+                if end < t {
+                    tab.locked_end_sec = None;
+                }
+            }
+        }
+        self.flash_hud(self.active_tab().is_playing, format!("In @ {}", format_timecode(t)));
+        cx.notify();
+    }
+
+    fn mark_out(&mut self, cx: &mut Context<Self>) {
+        let t = self.active_tab().current_time;
+        {
+            let tab = self.active_tab_mut();
+            match tab.locked_start_sec {
+                None => {
+                    tab.locked_start_sec = Some((t - 2.0).max(0.0));
+                    tab.locked_end_sec = Some(t);
+                }
+                Some(start) if t < start => {
+                    tab.locked_start_sec = Some(t);
+                    tab.locked_end_sec = Some(start);
+                }
+                Some(_) => {
+                    tab.locked_end_sec = Some(t);
+                }
+            }
+        }
+        self.flash_hud(self.active_tab().is_playing, format!("Out @ {}", format_timecode(t)));
+        cx.notify();
     }
 
     fn seek_to(&mut self, target: f64, cx: &mut Context<Self>) {
@@ -469,13 +644,6 @@ impl ReviewApp {
 
     fn toggle_play_action(&mut self, _: &TogglePlay, _w: &mut Window, cx: &mut Context<Self>) {
         self.toggle_playback(cx);
-    }
-
-    fn pause_action(&mut self, _: &PausePlayback, _w: &mut Window, cx: &mut Context<Self>) {
-        self.active_tab_mut().pause();
-        self.hud_playing = false;
-        self.hud_until = Some(Instant::now() + Duration::from_millis(650));
-        cx.notify();
     }
 
     fn start_comment_action(
@@ -912,7 +1080,9 @@ impl ReviewApp {
         } else {
             true
         };
-        let status_text = if tab.is_playing {
+        let status_text = if let Some(lbl) = &self.hud_label {
+            lbl.clone()
+        } else if tab.is_playing {
             format!("Playing · {}", format_timecode(tab.current_time))
         } else {
             format!("Paused · {}", format_timecode(tab.current_time))
@@ -1198,7 +1368,7 @@ impl ReviewApp {
         let t = self.theme();
         let tab = self.active_tab();
         let rate = tab.player.as_ref().map(|p| p.rate()).unwrap_or(1.0);
-        let speeds: &[f32] = &[0.75, 1.0, 1.25, 1.5, 2.0];
+        let speeds: &[f32] = &[0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0];
 
         let nav_btn = |id: &'static str, label: &'static str, delta: f64, cx: &mut Context<Self>| {
             div()
@@ -1612,7 +1782,7 @@ impl ReviewApp {
                     .text_size(px(11.0))
                     .text_color(t.muted_foreground)
                     .child("SQLite · work/review.db")
-                    .child("⌘1-9 Tabs · ⇧Drag Range · ⌘T"),
+                    .child("J/K/L Shuttle · I/O · ,/. · C"),
             )
     }
 
@@ -1915,12 +2085,19 @@ impl Render for ReviewApp {
             .key_context("ReviewWorkspace")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::toggle_play_action))
-            .on_action(cx.listener(Self::pause_action))
             .on_action(cx.listener(Self::start_comment_action))
+            .on_action(cx.listener(|this, _: &ShuttleReverse, _, cx| this.shuttle_reverse(cx)))
+            .on_action(cx.listener(|this, _: &ShuttleStop, _, cx| this.shuttle_stop(cx)))
+            .on_action(cx.listener(|this, _: &ShuttleForward, _, cx| this.shuttle_forward(cx)))
+            .on_action(cx.listener(|this, _: &SpeedDown, _, cx| this.step_speed(-1, cx)))
+            .on_action(cx.listener(|this, _: &SpeedUp, _, cx| this.step_speed(1, cx)))
+            .on_action(cx.listener(|this, _: &StepFrameBack, _, cx| this.step_frame(-1.0, cx)))
+            .on_action(cx.listener(|this, _: &StepFrameForward, _, cx| this.step_frame(1.0, cx)))
+            .on_action(cx.listener(|this, _: &MarkIn, _, cx| this.mark_in(cx)))
+            .on_action(cx.listener(|this, _: &MarkOut, _, cx| this.mark_out(cx)))
+            .on_action(cx.listener(|this, _: &JumpStart, _, cx| this.seek_to(0.0, cx)))
             .on_action(cx.listener(|this, _: &SeekBack2, _, cx| this.seek_by(-2.0, cx)))
             .on_action(cx.listener(|this, _: &SeekForward2, _, cx| this.seek_by(2.0, cx)))
-            .on_action(cx.listener(|this, _: &SeekBack5, _, cx| this.seek_by(-5.0, cx)))
-            .on_action(cx.listener(|this, _: &SeekForward5, _, cx| this.seek_by(5.0, cx)))
             .on_action(cx.listener(|this, _: &SeekBack10, _, cx| this.seek_by(-10.0, cx)))
             .on_action(cx.listener(|this, _: &SeekForward10, _, cx| this.seek_by(10.0, cx)))
             .on_action(cx.listener(|this, _: &OpenVideoTab, window, cx| {
@@ -2068,13 +2245,20 @@ fn main() {
         let ws = Some("ReviewWorkspace && !TextInput");
         cx.bind_keys([
             KeyBinding::new("space", TogglePlay, ws),
+            KeyBinding::new("j", ShuttleReverse, ws),
+            KeyBinding::new("k", ShuttleStop, ws),
+            KeyBinding::new("l", ShuttleForward, ws),
+            KeyBinding::new("-", SpeedDown, ws),
+            KeyBinding::new("=", SpeedUp, ws),
+            KeyBinding::new(",", StepFrameBack, ws),
+            KeyBinding::new(".", StepFrameForward, ws),
+            KeyBinding::new("i", MarkIn, ws),
+            KeyBinding::new("o", MarkOut, ws),
+            KeyBinding::new("0", JumpStart, ws),
             KeyBinding::new("left", SeekBack2, ws),
             KeyBinding::new("right", SeekForward2, ws),
             KeyBinding::new("shift-left", SeekBack10, ws),
             KeyBinding::new("shift-right", SeekForward10, ws),
-            KeyBinding::new("j", SeekBack5, ws),
-            KeyBinding::new("k", PausePlayback, ws),
-            KeyBinding::new("l", SeekForward5, ws),
             KeyBinding::new("c", StartComment, ws),
             KeyBinding::new("m", StartComment, ws),
             KeyBinding::new("cmd-o", OpenVideoTab, None),
@@ -2131,12 +2315,18 @@ fn main() {
                 name: "Playback".into(),
                 items: vec![
                     MenuItem::action("Play / Pause", TogglePlay),
-                    MenuItem::action("Comment at Current Time", StartComment),
+                    MenuItem::action("Shuttle Forward / Speed Up (L)", ShuttleForward),
+                    MenuItem::action("Stop & Reset 1x (K)", ShuttleStop),
+                    MenuItem::action("Shuttle Reverse (J)", ShuttleReverse),
                     MenuItem::separator(),
-                    MenuItem::action("Back 5 Seconds", SeekBack5),
-                    MenuItem::action("Forward 5 Seconds", SeekForward5),
-                    MenuItem::action("Back 10 Seconds", SeekBack10),
-                    MenuItem::action("Forward 10 Seconds", SeekForward10),
+                    MenuItem::action("Increase Speed (=)", SpeedUp),
+                    MenuItem::action("Decrease Speed (-)", SpeedDown),
+                    MenuItem::action("Prev Frame (,)", StepFrameBack),
+                    MenuItem::action("Next Frame (.)", StepFrameForward),
+                    MenuItem::separator(),
+                    MenuItem::action("Mark In (I)", MarkIn),
+                    MenuItem::action("Mark Out (O)", MarkOut),
+                    MenuItem::action("Comment at Current Time (C)", StartComment),
                 ],
             },
             Menu {

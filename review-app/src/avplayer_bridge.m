@@ -105,7 +105,13 @@ void avp_pause(void *handle) {
 bool avp_is_playing(void *handle) {
     if (!handle) return false;
     AVPWrapper *wrap = (__bridge AVPWrapper *)handle;
-    return wrap.player.rate > 0.001f;
+    return fabsf(wrap.player.rate) > 0.001f;
+}
+
+float avp_current_rate(void *handle) {
+    if (!handle) return 0.0f;
+    AVPWrapper *wrap = (__bridge AVPWrapper *)handle;
+    return wrap.player.rate;
 }
 
 void avp_set_rate(void *handle, float rate) {
@@ -115,9 +121,31 @@ void avp_set_rate(void *handle, float rate) {
         if (rate < 0.25f) rate = 0.25f;
         if (rate > 4.0f) rate = 4.0f;
         wrap.desiredRate = rate;
-        if (wrap.player.rate > 0.001f) {
+        if (fabsf(wrap.player.rate) > 0.001f) {
             wrap.player.rate = rate;
         }
+    }
+}
+
+bool avp_shuttle(void *handle, float rate) {
+    if (!handle) return false;
+    @autoreleasepool {
+        AVPWrapper *wrap = (__bridge AVPWrapper *)handle;
+        if (rate < 0.0f) {
+            if (!wrap.item.canPlayReverse && !wrap.item.canPlayFastReverse) {
+                return false;
+            }
+            if (rate < -4.0f) rate = -4.0f;
+            wrap.isPlaying = YES;
+            wrap.player.rate = rate;
+            return true;
+        }
+        if (rate < 0.25f) rate = 0.25f;
+        if (rate > 4.0f) rate = 4.0f;
+        wrap.desiredRate = rate;
+        wrap.isPlaying = YES;
+        wrap.player.rate = rate;
+        return true;
     }
 }
 

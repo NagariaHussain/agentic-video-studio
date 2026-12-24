@@ -13,7 +13,9 @@ unsafe extern "C" {
     fn avp_play(handle: *mut c_void);
     fn avp_pause(handle: *mut c_void);
     fn avp_is_playing(handle: *mut c_void) -> bool;
+    fn avp_current_rate(handle: *mut c_void) -> f32;
     fn avp_set_rate(handle: *mut c_void, rate: f32);
+    fn avp_shuttle(handle: *mut c_void, rate: f32) -> bool;
     fn avp_seek(handle: *mut c_void, seconds: f64);
     fn avp_duration(handle: *mut c_void) -> f64;
     fn avp_current_time(handle: *mut c_void) -> f64;
@@ -67,6 +69,7 @@ impl VideoPlayer {
         false
     }
 
+    #[allow(dead_code)]
     pub fn toggle_play(&self) -> bool {
         if self.is_playing() {
             self.pause();
@@ -81,12 +84,33 @@ impl VideoPlayer {
         self.rate
     }
 
-    pub fn set_rate(&mut self, rate: f32) {
-        self.rate = rate;
+    pub fn active_rate(&self) -> f32 {
         #[cfg(target_os = "macos")]
         unsafe {
-            avp_set_rate(self.handle, rate);
+            avp_current_rate(self.handle)
         }
+        #[cfg(not(target_os = "macos"))]
+        0.0
+    }
+
+    pub fn set_rate(&mut self, rate: f32) {
+        self.rate = rate.clamp(0.25, 4.0);
+        #[cfg(target_os = "macos")]
+        unsafe {
+            avp_set_rate(self.handle, self.rate);
+        }
+    }
+
+    pub fn shuttle(&mut self, rate: f32) -> bool {
+        if rate > 0.0 {
+            self.rate = rate.clamp(0.25, 4.0);
+        }
+        #[cfg(target_os = "macos")]
+        unsafe {
+            avp_shuttle(self.handle, rate)
+        }
+        #[cfg(not(target_os = "macos"))]
+        false
     }
 
     pub fn seek(&self, seconds: f64) {
