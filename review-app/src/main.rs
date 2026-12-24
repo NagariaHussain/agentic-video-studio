@@ -5,7 +5,6 @@ mod text_input;
 mod theme;
 
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -29,7 +28,7 @@ use gpui::{
 use db::{ReviewDb, VideoRecord};
 use model::{
     FEEDBACK_TAGS, FeedbackItem, TimelineEntry, TranscriptCue, build_agent_prompt, format_mmss,
-    format_timecode, is_same_file, load_timeline_map, load_transcript_cues, resolve_entry_at,
+    format_timecode, load_timeline_map_for, load_transcript_cues_for, resolve_entry_at,
 };
 use player::VideoPlayer;
 use text_input::{TextInput, TextInputEvent, bind_text_input_keys};
@@ -47,21 +46,25 @@ actions!(
         SeekForward5,
         PausePlayback,
         StartComment,
-        OpenVideo,
-        OpenVideoNewWindow,
+        OpenVideoTab,
+        CloseActiveTab,
+        SelectTab1,
+        SelectTab2,
+        SelectTab3,
+        SelectTab4,
+        SelectTab5,
+        SelectTab6,
+        SelectTab7,
+        SelectTab8,
+        SelectTab9,
         QuitApp,
     ]
 );
 
 const IPC_SOCKET_PATH: &str = "/tmp/studio-review.sock";
 
-#[derive(Default)]
-struct WindowRegistry {
-    windows: HashMap<PathBuf, WindowHandle<ReviewApp>>,
-    cascade_index: usize,
-}
-
-impl Global for WindowRegistry {}
+struct MainWindowHolder(Option<WindowHandle<ReviewApp>>);
+impl Global for MainWindowHolder {}
 
 fn canonical_video_path(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
@@ -83,71 +86,6 @@ impl Drop for SocketCleanup {
     }
 }
 
-fn open_or_focus_video_window(project_root: PathBuf, video_path: PathBuf, cx: &mut App) {
-    let canon = canonical_video_path(&video_path);
-
-    // 1. If a live window is already showing this exact video, bring it to front.
-    let existing = cx
-        .try_global::<WindowRegistry>()
-        .and_then(|reg| reg.windows.get(&canon).copied());
-    if let Some(handle) = existing {
-        let still_alive = handle
-            .update(cx, |_app, window, _cx| {
-                window.activate_window();
-            })
-            .is_ok();
-        if still_alive {
-            cx.activate(true);
-            return;
-        }
-        // Closed earlier — prune stale entry.
-        if cx.has_global::<WindowRegistry>() {
-            cx.global_mut::<WindowRegistry>().windows.remove(&canon);
-        }
-    }
-
-    // 2. Otherwise open a brand-new cascaded window for this video.
-    let cascade = cx
-        .try_global::<WindowRegistry>()
-        .map(|r| r.cascade_index % 6)
-        .unwrap_or(0);
-    let mut bounds = Bounds::centered(None, size(px(1440.0), px(900.0)), cx);
-    let offset = px((cascade as f32) * 32.0);
-    bounds.origin.x += offset;
-    bounds.origin.y += offset;
-
-    let title = format!(
-        "Studio Review — {}",
-        canon
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("video.mp4")
-    );
-    let root_for_win = project_root.clone();
-    let path_for_win = canon.clone();
-
-    if let Ok(handle) = cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some(title.into()),
-                appears_transparent: false,
-                traffic_light_position: None,
-            }),
-            focus: true,
-            ..Default::default()
-        },
-        move |window, cx| cx.new(|cx| ReviewApp::new(root_for_win, path_for_win, window, cx)),
-    ) {
-        if cx.has_global::<WindowRegistry>() {
-            let reg = cx.global_mut::<WindowRegistry>();
-            reg.windows.insert(canon, handle);
-            reg.cascade_index += 1;
-        }
-        cx.activate(true);
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SidebarTab {
     Feedback,
@@ -155,9 +93,7 @@ enum SidebarTab {
     Videos,
 }
 
-struct ReviewApp {
-    project_root: PathBuf,
-    db: ReviewDb,
+struct VideoTab {
     video_id: i64,
     video_path: PathBuf,
     player: Option<VideoPlayer>,
@@ -169,13 +105,87 @@ struct ReviewApp {
     entries: Vec<TimelineEntry>,
     transcript: Vec<TranscriptCue>,
     feedback: Vec<FeedbackItem>,
+    locked_start_sec: Option<f64>,
+    locked_end_sec: Option<f64>,
+}
+
+impl VideoTab {
+    fn open(project_root: &Path, db: &ReviewDb, raw_path: PathBuf) -> Self {
+        let canon = canonical_video_path(&raw_path);
+        let player = VideoPlayer::open(&canon);
+        let timeline = load_timeline_map_for(project_root, &canon);
+        let entries = timeline
+            .as_ref()
+            .map(|t| t.entries.clone())
+            .unwrap_or_default();
+        let mut duration = player.as_ref().map(|p| p.duration()).unwrap_or(0.0);
+        if duration <= 0.1 {
+            duration = timeline
+                .as_ref()
+                .and_then(|t| t.actual_duration.or(t.expected_duration))
+                .unwrap_or(1.0);
+        }
+        let transcript = load_transcript_cues_for(project_root, &canon);
+        let video_id = db.upsert_video(&canon, duration).unwrap_or(1);
+        let feedback = db.list_feedback(video_id).unwrap_or_default();
+
+        Self {
+            video_id,
+            video_path: canon,
+            player,
+            #[cfg(target_os = "macos")]
+            current_frame: None,
+            current_time: 0.0,
+            duration: duration.max(1.0),
+            is_playing: false,
+            entries,
+            transcript,
+            feedback,
+            locked_start_sec: None,
+            locked_end_sec: None,
+        }
+    }
+
+    fn pause(&mut self) {
+        if let Some(p) = &self.player {
+            p.pause();
+        }
+        self.is_playing = false;
+    }
+
+    fn short_filename(&self) -> String {
+        self.video_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("video.mp4")
+            .to_string()
+    }
+
+    fn parent_and_filename(&self) -> String {
+        let file = self.short_filename();
+        if let Some(parent) = self
+            .video_path
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+        {
+            format!("{parent}/{file}")
+        } else {
+            file
+        }
+    }
+}
+
+struct ReviewApp {
+    project_root: PathBuf,
+    db: ReviewDb,
+    tabs: Vec<VideoTab>,
+    active_tab_idx: usize,
     videos: Vec<VideoRecord>,
 
     // Comment composer state
     comment_input: Entity<TextInput>,
     selected_tag_idx: usize,
-    locked_start_sec: Option<f64>,
-    locked_end_sec: Option<f64>,
     copied_until: Option<Instant>,
 
     // Play/Pause HUD overlay state
@@ -190,50 +200,19 @@ struct ReviewApp {
 
     // UI state
     theme_mode: ThemeMode,
-    active_tab: SidebarTab,
+    sidebar_tab: SidebarTab,
     focus_handle: FocusHandle,
 }
 
 impl ReviewApp {
     fn new(
         project_root: PathBuf,
-        video_path: PathBuf,
+        initial_video: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let db = ReviewDb::open(&project_root).expect("failed to open SQLite review database");
-        let player = VideoPlayer::open(&video_path);
-
-        let timeline = load_timeline_map(&project_root);
-        let matches_timeline = timeline
-            .as_ref()
-            .and_then(|t| t.output_video.as_deref())
-            .map(|p| is_same_file(&video_path, std::path::Path::new(p)))
-            .unwrap_or(false);
-        let entries = if matches_timeline {
-            timeline
-                .as_ref()
-                .map(|t| t.entries.clone())
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        let mut duration = player.as_ref().map(|p| p.duration()).unwrap_or(0.0);
-        if duration <= 0.1 && matches_timeline {
-            duration = timeline
-                .as_ref()
-                .and_then(|t| t.actual_duration.or(t.expected_duration))
-                .unwrap_or(1.0);
-        }
-
-        let transcript = if matches_timeline {
-            load_transcript_cues(&project_root)
-        } else {
-            Vec::new()
-        };
-
-        let video_id = db.upsert_video(&video_path, duration).unwrap_or(1);
-        let feedback = db.list_feedback(video_id).unwrap_or_default();
+        let first_tab = VideoTab::open(&project_root, &db, initial_video);
         let videos = db.list_videos().unwrap_or_default();
 
         let comment_input = cx.new(|cx| {
@@ -249,8 +228,9 @@ impl ReviewApp {
             |this, _, event: &TextInputEvent, window, cx| match event {
                 TextInputEvent::Submit => this.save_current_comment(window, cx),
                 TextInputEvent::Escape => {
-                    this.locked_start_sec = None;
-                    this.locked_end_sec = None;
+                    let tab = this.active_tab_mut();
+                    tab.locked_start_sec = None;
+                    tab.locked_end_sec = None;
                     window.focus(&this.focus_handle);
                     cx.notify();
                 }
@@ -258,7 +238,7 @@ impl ReviewApp {
         )
         .detach();
 
-        // 60fps playback + frame pump
+        // 60fps playback + frame pump for active tab
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -276,26 +256,16 @@ impl ReviewApp {
 
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle);
+        window.set_window_title(&format!("Studio Review — {}", first_tab.parent_and_filename()));
 
         Self {
             project_root,
             db,
-            video_id,
-            video_path,
-            player,
-            #[cfg(target_os = "macos")]
-            current_frame: None,
-            current_time: 0.0,
-            duration: duration.max(1.0),
-            is_playing: false,
-            entries,
-            transcript,
-            feedback,
+            tabs: vec![first_tab],
+            active_tab_idx: 0,
             videos,
             comment_input,
             selected_tag_idx: 0,
-            locked_start_sec: None,
-            locked_end_sec: None,
             copied_until: None,
             hud_until: None,
             hud_playing: false,
@@ -304,9 +274,93 @@ impl ReviewApp {
             is_range_selecting: false,
             range_anchor_sec: None,
             theme_mode: ThemeMode::Dark,
-            active_tab: SidebarTab::Feedback,
+            sidebar_tab: SidebarTab::Feedback,
             focus_handle,
         }
+    }
+
+    fn active_tab(&self) -> &VideoTab {
+        &self.tabs[self.active_tab_idx]
+    }
+
+    fn active_tab_mut(&mut self) -> &mut VideoTab {
+        &mut self.tabs[self.active_tab_idx]
+    }
+
+    fn tab_label(&self, idx: usize) -> String {
+        let name = self.tabs[idx].short_filename();
+        let duplicate = self
+            .tabs
+            .iter()
+            .enumerate()
+            .any(|(i, t)| i != idx && t.short_filename() == name);
+        if duplicate {
+            self.tabs[idx].parent_and_filename()
+        } else {
+            name
+        }
+    }
+
+    fn open_or_switch_tab(&mut self, raw_path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let canon = canonical_video_path(&raw_path);
+        if let Some(existing_idx) = self.tabs.iter().position(|t| t.video_path == canon) {
+            self.switch_to_tab(existing_idx, window, cx);
+            window.activate_window();
+            cx.activate(true);
+            return;
+        }
+
+        // Pause current tab so two audio tracks never collide
+        self.active_tab_mut().pause();
+        let new_tab = VideoTab::open(&self.project_root, &self.db, canon);
+        self.tabs.push(new_tab);
+        self.active_tab_idx = self.tabs.len() - 1;
+        self.hud_until = None;
+        self.videos = self.db.list_videos().unwrap_or_default();
+        self.sidebar_tab = SidebarTab::Feedback;
+        window.set_window_title(&format!(
+            "Studio Review — {}",
+            self.active_tab().parent_and_filename()
+        ));
+        window.activate_window();
+        cx.activate(true);
+        cx.notify();
+    }
+
+    fn switch_to_tab(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if idx >= self.tabs.len() || idx == self.active_tab_idx {
+            return;
+        }
+        self.active_tab_mut().pause();
+        self.active_tab_idx = idx;
+        self.hud_until = None;
+        self.is_scrubbing = false;
+        self.is_range_selecting = false;
+        self.range_anchor_sec = None;
+        window.set_window_title(&format!(
+            "Studio Review — {}",
+            self.active_tab().parent_and_filename()
+        ));
+        cx.notify();
+    }
+
+    fn close_tab(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.len() <= 1 || idx >= self.tabs.len() {
+            return;
+        }
+        self.tabs[idx].pause();
+        self.tabs.remove(idx);
+        if self.active_tab_idx >= self.tabs.len() {
+            self.active_tab_idx = self.tabs.len() - 1;
+        } else if idx < self.active_tab_idx {
+            self.active_tab_idx -= 1;
+        }
+        self.hud_until = None;
+        window.set_window_title(&format!(
+            "Studio Review — {}",
+            self.active_tab().parent_and_filename()
+        ));
+        cx.notify();
     }
 
     fn theme(&self) -> ShadcnTheme {
@@ -341,36 +395,43 @@ impl ReviewApp {
             }
         }
 
-        if let Some(player) = &self.player {
-            let playing = player.is_playing();
-            let t = player.current_time();
-            let d = player.duration();
-            if d > 0.1 && (d - self.duration).abs() > 0.05 {
-                self.duration = d;
-                self.db.update_video_duration(self.video_id, d);
-                dirty = true;
-            }
-            if playing != self.is_playing {
-                self.is_playing = playing;
-                dirty = true;
-            }
-            if (t - self.current_time).abs() > 0.015 {
-                self.current_time = t;
-                dirty = true;
-            }
-
-            #[cfg(target_os = "macos")]
-            if let Some(frame) = player.copy_current_frame() {
-                let changed = self
-                    .current_frame
-                    .as_ref()
-                    .map(|prev| prev.as_concrete_TypeRef() != frame.as_concrete_TypeRef())
-                    .unwrap_or(true);
-                if changed {
-                    self.current_frame = Some(frame);
+        let mut updated_dur: Option<(i64, f64)> = None;
+        {
+            let tab = &mut self.tabs[self.active_tab_idx];
+            if let Some(player) = &tab.player {
+                let playing = player.is_playing();
+                let t = player.current_time();
+                let d = player.duration();
+                if d > 0.1 && (d - tab.duration).abs() > 0.05 {
+                    tab.duration = d;
+                    updated_dur = Some((tab.video_id, d));
                     dirty = true;
                 }
+                if playing != tab.is_playing {
+                    tab.is_playing = playing;
+                    dirty = true;
+                }
+                if (t - tab.current_time).abs() > 0.015 {
+                    tab.current_time = t;
+                    dirty = true;
+                }
+
+                #[cfg(target_os = "macos")]
+                if let Some(frame) = player.copy_current_frame() {
+                    let changed = tab
+                        .current_frame
+                        .as_ref()
+                        .map(|prev| prev.as_concrete_TypeRef() != frame.as_concrete_TypeRef())
+                        .unwrap_or(true);
+                    if changed {
+                        tab.current_frame = Some(frame);
+                        dirty = true;
+                    }
+                }
             }
+        }
+        if let Some((vid, d)) = updated_dur {
+            self.db.update_video_duration(vid, d);
         }
 
         if dirty {
@@ -379,9 +440,10 @@ impl ReviewApp {
     }
 
     fn toggle_playback(&mut self, cx: &mut Context<Self>) {
-        if let Some(player) = &self.player {
+        let tab = self.active_tab_mut();
+        if let Some(player) = &tab.player {
             let playing = player.toggle_play();
-            self.is_playing = playing;
+            tab.is_playing = playing;
             self.hud_playing = playing;
             self.hud_until = Some(Instant::now() + Duration::from_millis(650));
             cx.notify();
@@ -389,16 +451,18 @@ impl ReviewApp {
     }
 
     fn seek_to(&mut self, target: f64, cx: &mut Context<Self>) {
-        let clamped = target.clamp(0.0, self.duration.max(0.0));
-        self.current_time = clamped;
-        if let Some(player) = &self.player {
+        let tab = self.active_tab_mut();
+        let clamped = target.clamp(0.0, tab.duration.max(0.0));
+        tab.current_time = clamped;
+        if let Some(player) = &tab.player {
             player.seek(clamped);
         }
         cx.notify();
     }
 
     fn seek_by(&mut self, delta: f64, cx: &mut Context<Self>) {
-        self.seek_to(self.current_time + delta, cx);
+        let cur = self.active_tab().current_time;
+        self.seek_to(cur + delta, cx);
     }
 
     fn toggle_play_action(&mut self, _: &TogglePlay, _w: &mut Window, cx: &mut Context<Self>) {
@@ -406,13 +470,10 @@ impl ReviewApp {
     }
 
     fn pause_action(&mut self, _: &PausePlayback, _w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(player) = &self.player {
-            player.pause();
-            self.is_playing = false;
-            self.hud_playing = false;
-            self.hud_until = Some(Instant::now() + Duration::from_millis(650));
-            cx.notify();
-        }
+        self.active_tab_mut().pause();
+        self.hud_playing = false;
+        self.hud_until = Some(Instant::now() + Duration::from_millis(650));
+        cx.notify();
     }
 
     fn start_comment_action(
@@ -425,20 +486,22 @@ impl ReviewApp {
     }
 
     fn begin_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(player) = &self.player {
-            player.pause();
-            self.is_playing = false;
+        {
+            let tab = self.active_tab_mut();
+            tab.pause();
+            tab.locked_start_sec = Some(tab.current_time);
+            tab.locked_end_sec = None;
         }
-        self.locked_start_sec = Some(self.current_time);
-        self.locked_end_sec = None;
-        self.active_tab = SidebarTab::Feedback;
+        self.sidebar_tab = SidebarTab::Feedback;
         let input_focus = self.comment_input.read(cx).focus_handle(cx);
         window.focus(&input_focus);
         cx.notify();
     }
 
     fn refresh_db_lists(&mut self) {
-        self.feedback = self.db.list_feedback(self.video_id).unwrap_or_default();
+        let vid = self.active_tab().video_id;
+        let items = self.db.list_feedback(vid).unwrap_or_default();
+        self.active_tab_mut().feedback = items;
         self.videos = self.db.list_videos().unwrap_or_default();
     }
 
@@ -447,25 +510,29 @@ impl ReviewApp {
         if text.is_empty() {
             return;
         }
-        let ts = self.locked_start_sec.unwrap_or(self.current_time);
-        let end_sec = self.locked_end_sec.filter(|&e| e > ts + 0.05);
-        let (cut_id, layout, source_sec) =
-            if let Some((entry, src)) = resolve_entry_at(&self.entries, ts) {
-                (
-                    Some(entry.id.clone()),
-                    if entry.layout.is_empty() {
-                        None
-                    } else {
-                        Some(entry.layout.clone())
-                    },
-                    Some(src),
-                )
-            } else {
-                (None, None, None)
-            };
+        let (vid, ts, end_sec, cut_id, layout, source_sec) = {
+            let tab = self.active_tab();
+            let ts = tab.locked_start_sec.unwrap_or(tab.current_time);
+            let end_sec = tab.locked_end_sec.filter(|&e| e > ts + 0.05);
+            let (cut_id, layout, source_sec) =
+                if let Some((entry, src)) = resolve_entry_at(&tab.entries, ts) {
+                    (
+                        Some(entry.id.clone()),
+                        if entry.layout.is_empty() {
+                            None
+                        } else {
+                            Some(entry.layout.clone())
+                        },
+                        Some(src),
+                    )
+                } else {
+                    (None, None, None)
+                };
+            (tab.video_id, ts, end_sec, cut_id, layout, source_sec)
+        };
 
         let _ = self.db.insert_feedback(
-            self.video_id,
+            vid,
             ts,
             end_sec,
             FEEDBACK_TAGS[self.selected_tag_idx],
@@ -479,8 +546,9 @@ impl ReviewApp {
 
         self.comment_input
             .update(cx, |input, cx| input.clear(window, cx));
-        self.locked_start_sec = None;
-        self.locked_end_sec = None;
+        let tab = self.active_tab_mut();
+        tab.locked_start_sec = None;
+        tab.locked_end_sec = None;
         window.focus(&self.focus_handle);
         cx.notify();
     }
@@ -498,139 +566,45 @@ impl ReviewApp {
     }
 
     fn copy_agent_prompt(&mut self, cx: &mut Context<Self>) {
-        let prompt = build_agent_prompt(self.db.path(), &self.video_path, &self.feedback);
+        let tab = self.active_tab();
+        let prompt = build_agent_prompt(self.db.path(), &tab.video_path, &tab.feedback);
         cx.write_to_clipboard(ClipboardItem::new_string(prompt));
         self.copied_until = Some(Instant::now() + Duration::from_secs(2));
         cx.notify();
     }
 
-    fn open_video_dialog(&mut self, in_new_window: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !in_new_window {
-            if let Some(p) = &self.player {
-                p.pause();
-                self.is_playing = false;
-            }
-        }
+    fn open_video_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some(
-                if in_new_window {
-                    "Open Video in New Window"
-                } else {
-                    "Open Video to Review"
-                }
-                .into(),
-            ),
+            prompt: Some("Open Video in Tab".into()),
         });
-        let root = self.project_root.clone();
         let win_handle = window.window_handle();
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await {
                 if let Some(path) = paths.into_iter().next() {
-                    if in_new_window {
-                        let _ = cx.update(|cx| {
-                            open_or_focus_video_window(root, path, cx);
+                    let _ = win_handle.update(cx, |_, window, cx| {
+                        let _ = this.update(cx, |app, cx| {
+                            app.open_or_switch_tab(path, window, cx);
                         });
-                    } else {
-                        let _ = win_handle.update(cx, |_, window, cx| {
-                            let _ = this.update(cx, |app, cx| {
-                                app.load_video(path, window, cx);
-                            });
-                        });
-                    }
+                    });
                 }
             }
         })
         .detach();
     }
 
-    fn load_video(&mut self, new_path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let old_canon = canonical_video_path(&self.video_path);
-        let new_canon = canonical_video_path(&new_path);
-
-        self.video_path = new_canon.clone();
-        self.player = VideoPlayer::open(&new_canon);
-        #[cfg(target_os = "macos")]
-        {
-            self.current_frame = None;
-        }
-        self.current_time = 0.0;
-        self.is_playing = false;
-        self.hud_until = None;
-        self.locked_start_sec = None;
-        self.locked_end_sec = None;
-
-        let timeline = load_timeline_map(&self.project_root);
-        let matches_timeline = timeline
-            .as_ref()
-            .and_then(|t| t.output_video.as_deref())
-            .map(|p| is_same_file(&new_canon, std::path::Path::new(p)))
-            .unwrap_or(false);
-
-        self.entries = if matches_timeline {
-            timeline
-                .as_ref()
-                .map(|t| t.entries.clone())
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        let mut dur = self.player.as_ref().map(|p| p.duration()).unwrap_or(0.0);
-        if dur <= 0.1 && matches_timeline {
-            dur = timeline
-                .as_ref()
-                .and_then(|t| t.actual_duration.or(t.expected_duration))
-                .unwrap_or(1.0);
-        }
-        self.duration = dur.max(1.0);
-
-        self.transcript = if matches_timeline {
-            load_transcript_cues(&self.project_root)
-        } else {
-            Vec::new()
-        };
-
-        self.video_id = self
-            .db
-            .upsert_video(&new_canon, self.duration)
-            .unwrap_or(self.video_id);
-        self.refresh_db_lists();
-        self.active_tab = SidebarTab::Feedback;
-
-        // Update window title and WindowRegistry key for this window
-        let title = format!(
-            "Studio Review — {}",
-            new_canon
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("video.mp4")
-        );
-        window.set_window_title(&title);
-        if let Some(typed_handle) = window.window_handle().downcast::<ReviewApp>() {
-            if cx.has_global::<WindowRegistry>() {
-                let reg = cx.global_mut::<WindowRegistry>();
-                if old_canon != new_canon {
-                    if reg.windows.get(&old_canon) == Some(&typed_handle) {
-                        reg.windows.remove(&old_canon);
-                    }
-                }
-                reg.windows.insert(new_canon, typed_handle);
-            }
-        }
-        cx.notify();
-    }
-
     fn time_at_mouse_x(&self, x: Pixels) -> Option<f64> {
         let b = self.scrubber_bounds.get();
         let track_x = f32::from(b.origin.x) + 10.0;
         let track_w = f32::from(b.size.width) - 20.0;
-        if track_w <= 1.0 || self.duration <= 0.0 {
+        let duration = self.active_tab().duration;
+        if track_w <= 1.0 || duration <= 0.0 {
             return None;
         }
         let rel = ((f32::from(x) - track_x) / track_w).clamp(0.0, 1.0) as f64;
-        Some(rel * self.duration)
+        Some(rel * duration)
     }
 
     fn seek_from_mouse_x(&mut self, x: Pixels, cx: &mut Context<Self>) {
@@ -645,14 +619,18 @@ impl ReviewApp {
         }
         self.is_range_selecting = false;
         self.range_anchor_sec = None;
-        if let (Some(st), Some(en)) = (self.locked_start_sec, self.locked_end_sec) {
+        let range = (
+            self.active_tab().locked_start_sec,
+            self.active_tab().locked_end_sec,
+        );
+        if let (Some(st), Some(en)) = range {
             if en - st >= 0.1 {
                 self.seek_to(st, cx);
-                self.active_tab = SidebarTab::Feedback;
+                self.sidebar_tab = SidebarTab::Feedback;
                 let input_focus = self.comment_input.read(cx).focus_handle(cx);
                 window.focus(&input_focus);
             } else {
-                self.locked_end_sec = None;
+                self.active_tab_mut().locked_end_sec = None;
             }
         }
         cx.notify();
@@ -668,41 +646,41 @@ impl ReviewApp {
         }
     }
 
-    fn render_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme();
-        let active_entry = resolve_entry_at(&self.entries, self.current_time);
-        let open_count = self.feedback.iter().filter(|i| !i.resolved).count();
+        let tab_count = self.tabs.len();
+        let active_tab = self.active_tab();
+        let active_entry = resolve_entry_at(&active_tab.entries, active_tab.current_time);
+        let open_count = active_tab.feedback.iter().filter(|i| !i.resolved).count();
         let copied = self.copied_until.is_some();
-        let file_label = self
-            .video_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("video.mp4")
-            .to_string();
 
         div()
             .flex()
-            .items_center()
-            .justify_between()
-            .h(px(52.0))
-            .px_4()
+            .flex_col()
             .bg(t.background)
             .border_b_1()
             .border_color(t.border)
+            // Row 1: Snatch-style Video Tabs Bar
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_2p5()
+                    .justify_between()
+                    .h(px(42.0))
+                    .px_3()
+                    .bg(t.muted)
+                    .border_b_1()
+                    .border_color(t.border)
                     .child(
-                        // Minimal brand mark + title
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap_1p5()
                             .child(
+                                // Brand mark
                                 div()
                                     .size(px(22.0))
+                                    .mr_1()
                                     .rounded_md()
                                     .bg(t.primary)
                                     .text_color(t.primary_foreground)
@@ -712,167 +690,237 @@ impl ReviewApp {
                                     .text_size(px(11.0))
                                     .child("S"),
                             )
-                            .child(
+                            .children((0..tab_count).map(|idx| {
+                                let is_active = idx == self.active_tab_idx;
+                                let label = self.tab_label(idx);
+                                let open_notes = self.tabs[idx]
+                                    .feedback
+                                    .iter()
+                                    .filter(|f| !f.resolved)
+                                    .count();
+                                let can_close = tab_count > 1;
                                 div()
-                                    .text_size(px(13.0))
-                                    .text_color(t.foreground)
-                                    .child("Studio Review"),
+                                    .id(("video-tab", idx))
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .h(px(30.0))
+                                    .px_2p5()
+                                    .rounded_md()
+                                    .cursor(CursorStyle::PointingHand)
+                                    .bg(if is_active { t.background } else { t.muted })
+                                    .hover(|s| {
+                                        s.bg(if is_active {
+                                            t.background
+                                        } else {
+                                            t.secondary_hover
+                                        })
+                                    })
+                                    .border_1()
+                                    .border_color(if is_active { t.border } else { t.muted })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.switch_to_tab(idx, window, cx);
+                                    }))
+                                    .child(
+                                        div()
+                                            .text_size(px(10.0))
+                                            .text_color(t.muted_foreground)
+                                            .child(format!("⌘{}", idx + 1)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(if is_active {
+                                                t.foreground
+                                            } else {
+                                                t.muted_foreground
+                                            })
+                                            .child(label),
+                                    )
+                                    .when(open_notes > 0, |el| {
+                                        el.child(
+                                            div()
+                                                .px_1p5()
+                                                .rounded_full()
+                                                .bg(t.secondary)
+                                                .text_size(px(10.0))
+                                                .text_color(t.foreground)
+                                                .child(format!("{open_notes}")),
+                                        )
+                                    })
+                                    .when(can_close, |el| {
+                                        el.child(
+                                            div()
+                                                .id(("close-tab", idx))
+                                                .px_1()
+                                                .rounded_sm()
+                                                .text_size(px(12.0))
+                                                .text_color(t.muted_foreground)
+                                                .hover(|s| s.bg(t.secondary))
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.close_tab(idx, window, cx);
+                                                    },
+                                                ))
+                                                .child("×"),
+                                        )
+                                    })
+                            }))
+                            .child(
+                                // "+" New Tab button (Cmd+T)
+                                div()
+                                    .id("new-tab-btn")
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .h(px(28.0))
+                                    .px_2p5()
+                                    .rounded_md()
+                                    .cursor(CursorStyle::PointingHand)
+                                    .bg(t.background)
+                                    .hover(|s| s.bg(t.accent))
+                                    .border_1()
+                                    .border_color(t.border)
+                                    .text_size(px(12.0))
+                                    .text_color(t.muted_foreground)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_video_dialog(window, cx);
+                                    }))
+                                    .child("+ Open"),
                             ),
                     )
-                    .child(div().w(px(1.0)).h(px(18.0)).bg(t.border))
-                    .child(
-                        // shadcn Outline Button: Open Video (current window)
-                        div()
-                            .id("open-video-btn")
-                            .px_2p5()
-                            .py_1()
-                            .rounded_md()
-                            .cursor(CursorStyle::PointingHand)
-                            .bg(t.background)
-                            .hover(|s| s.bg(t.accent))
-                            .border_1()
-                            .border_color(t.border)
-                            .text_size(px(12.0))
-                            .text_color(t.foreground)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_video_dialog(false, window, cx)
-                            }))
-                            .child("Open…"),
-                    )
-                    .child(
-                        // shadcn Outline Button: Open Video in a New Window
-                        div()
-                            .id("new-window-btn")
-                            .px_2p5()
-                            .py_1()
-                            .rounded_md()
-                            .cursor(CursorStyle::PointingHand)
-                            .bg(t.background)
-                            .hover(|s| s.bg(t.accent))
-                            .border_1()
-                            .border_color(t.border)
-                            .text_size(px(12.0))
-                            .text_color(t.muted_foreground)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_video_dialog(true, window, cx)
-                            }))
-                            .child("+ Window"),
-                    )
                     .child(
                         div()
-                            .text_size(px(13.0))
-                            .text_color(t.muted_foreground)
-                            .child(file_label),
-                    )
-                    .child(
-                        // shadcn Secondary Badge: Timecode
-                        div()
-                            .px_2()
-                            .py_0p5()
-                            .rounded_md()
-                            .bg(t.secondary)
-                            .text_color(t.secondary_foreground)
-                            .text_size(px(12.0))
-                            .child(format!(
-                                "{} / {}",
-                                format_timecode(self.current_time),
-                                format_mmss(self.duration)
-                            )),
-                    )
-                    .when_some(active_entry, |el, (entry, src_t)| {
-                        let dot = Self::layout_color(&entry.layout);
-                        el.child(
-                            // shadcn Outline Badge with subtle layout dot
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .px_2()
-                                .py_0p5()
-                                .rounded_md()
-                                .bg(t.background)
-                                .border_1()
-                                .border_color(t.border)
-                                .text_size(px(11.0))
-                                .text_color(t.muted_foreground)
-                                .child(div().size(px(7.0)).rounded_full().bg(rgb(dot)))
-                                .child(format!(
-                                    "{} · {} · src {}",
-                                    entry.id,
-                                    if entry.layout.is_empty() {
-                                        &entry.kind
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("theme-toggle-btn")
+                                    .px_2p5()
+                                    .py_1()
+                                    .rounded_md()
+                                    .cursor(CursorStyle::PointingHand)
+                                    .bg(t.background)
+                                    .hover(|s| s.bg(t.accent))
+                                    .border_1()
+                                    .border_color(t.border)
+                                    .text_size(px(12.0))
+                                    .text_color(t.muted_foreground)
+                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx)))
+                                    .child(match self.theme_mode {
+                                        ThemeMode::Dark => "Light",
+                                        ThemeMode::Light => "Dark",
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id("copy-prompt-btn")
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_md()
+                                    .cursor(CursorStyle::PointingHand)
+                                    .bg(if copied { t.success } else { t.primary })
+                                    .hover(|s| {
+                                        s.bg(if copied { t.success } else { t.primary_hover })
+                                    })
+                                    .text_size(px(12.0))
+                                    .text_color(if copied {
+                                        rgb(0xffffff)
                                     } else {
-                                        &entry.layout
-                                    },
-                                    format_mmss(src_t)
-                                )),
-                        )
-                    }),
+                                        t.primary_foreground
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.copy_agent_prompt(cx)
+                                    }))
+                                    .child(if copied {
+                                        SharedString::from("Copied Prompt")
+                                    } else {
+                                        SharedString::from(format!("Copy Prompt ({open_count})"))
+                                    }),
+                            ),
+                    ),
             )
+            // Row 2: Compact active-video metadata strip (path + live timecode + cut/layout pill)
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .justify_between()
+                    .h(px(36.0))
+                    .px_4()
+                    .bg(t.background)
                     .child(
-                        // Theme toggle (shadcn outline button)
                         div()
-                            .id("theme-toggle-btn")
-                            .px_2p5()
-                            .py_1()
-                            .rounded_md()
-                            .cursor(CursorStyle::PointingHand)
-                            .bg(t.background)
-                            .hover(|s| s.bg(t.accent))
-                            .border_1()
-                            .border_color(t.border)
-                            .text_size(px(12.0))
-                            .text_color(t.muted_foreground)
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx)))
-                            .child(match self.theme_mode {
-                                ThemeMode::Dark => "Light",
-                                ThemeMode::Light => "Dark",
+                            .flex()
+                            .items_center()
+                            .gap_2p5()
+                            .child(
+                                div()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_md()
+                                    .bg(t.secondary)
+                                    .text_color(t.secondary_foreground)
+                                    .text_size(px(12.0))
+                                    .child(format!(
+                                        "{} / {}",
+                                        format_timecode(active_tab.current_time),
+                                        format_mmss(active_tab.duration)
+                                    )),
+                            )
+                            .when_some(active_entry, |el, (entry, src_t)| {
+                                let dot = Self::layout_color(&entry.layout);
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .px_2()
+                                        .py_0p5()
+                                        .rounded_md()
+                                        .bg(t.background)
+                                        .border_1()
+                                        .border_color(t.border)
+                                        .text_size(px(11.0))
+                                        .text_color(t.muted_foreground)
+                                        .child(div().size(px(7.0)).rounded_full().bg(rgb(dot)))
+                                        .child(format!(
+                                            "{} · {} · src {}",
+                                            entry.id,
+                                            if entry.layout.is_empty() {
+                                                &entry.kind
+                                            } else {
+                                                &entry.layout
+                                            },
+                                            format_mmss(src_t)
+                                        )),
+                                )
                             }),
                     )
                     .child(
-                        // shadcn Primary Button: Copy Prompt
                         div()
-                            .id("copy-prompt-btn")
-                            .px_3()
-                            .py_1()
-                            .rounded_md()
-                            .cursor(CursorStyle::PointingHand)
-                            .bg(if copied { t.success } else { t.primary })
-                            .hover(|s| s.bg(if copied { t.success } else { t.primary_hover }))
-                            .text_size(px(12.0))
-                            .text_color(if copied {
-                                rgb(0xffffff)
-                            } else {
-                                t.primary_foreground
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| this.copy_agent_prompt(cx)))
-                            .child(if copied {
-                                SharedString::from("Copied Prompt")
-                            } else {
-                                SharedString::from(format!("Copy Prompt ({open_count})"))
-                            }),
+                            .text_size(px(11.0))
+                            .text_color(t.muted_foreground)
+                            .child(active_tab.video_path.display().to_string()),
                     ),
             )
     }
 
     fn render_play_pause_overlay(&self) -> impl IntoElement {
-        let show_paused = !self.is_playing;
+        let tab = self.active_tab();
+        let show_paused = !tab.is_playing;
         let show_transient = self.hud_until.is_some();
         let visible = show_paused || show_transient;
         let draw_play_icon = if show_transient {
             self.hud_playing
         } else {
-            true // When paused, show Play icon inviting click/Space
+            true
         };
-        let status_text = if self.is_playing {
-            format!("Playing · {}", format_timecode(self.current_time))
+        let status_text = if tab.is_playing {
+            format!("Playing · {}", format_timecode(tab.current_time))
         } else {
-            format!("Paused · {}", format_timecode(self.current_time))
+            format!("Paused · {}", format_timecode(tab.current_time))
         };
 
         div()
@@ -890,7 +938,6 @@ impl ReviewApp {
                     rgba(0x00000000)
                 })
                 .child(
-                    // Translucent shadcn glass circle with crisp geometric Play/Pause icon
                     div()
                         .size(px(68.0))
                         .rounded_full()
@@ -910,7 +957,6 @@ impl ReviewApp {
                                         + f32::from(bounds.size.height) * 0.5;
 
                                     if draw_play_icon {
-                                        // Crisp centered Play triangle (slightly optically offset right)
                                         let mut builder = PathBuilder::fill();
                                         builder.move_to(point(px(cx - 8.0), px(cy - 13.0)));
                                         builder.line_to(point(px(cx + 14.0), px(cy)));
@@ -920,7 +966,6 @@ impl ReviewApp {
                                             window.paint_path(path, rgb(0xfafafa));
                                         }
                                     } else {
-                                        // Crisp centered Pause double bars
                                         window.paint_quad(fill(
                                             Bounds::new(
                                                 point(px(cx - 10.0), px(cy - 12.0)),
@@ -958,11 +1003,12 @@ impl ReviewApp {
 
     fn render_timeline_scrubber(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme();
-        let entries = self.entries.clone();
-        let feedback = self.feedback.clone();
-        let duration = self.duration.max(0.001);
-        let current_time = self.current_time;
-        let selected_range = match (self.locked_start_sec, self.locked_end_sec) {
+        let tab = self.active_tab();
+        let entries = tab.entries.clone();
+        let feedback = tab.feedback.clone();
+        let duration = tab.duration.max(0.001);
+        let current_time = tab.current_time;
+        let selected_range = match (tab.locked_start_sec, tab.locked_end_sec) {
             (Some(st), Some(en)) if en > st + 0.02 => Some((st, en)),
             _ => None,
         };
@@ -989,16 +1035,14 @@ impl ReviewApp {
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                     if ev.modifiers.shift {
-                        if let Some(p) = &this.player {
-                            p.pause();
-                            this.is_playing = false;
-                        }
+                        this.active_tab_mut().pause();
                         if let Some(anchor) = this.time_at_mouse_x(ev.position.x) {
                             this.is_range_selecting = true;
                             this.is_scrubbing = false;
                             this.range_anchor_sec = Some(anchor);
-                            this.locked_start_sec = Some(anchor);
-                            this.locked_end_sec = Some(anchor);
+                            let tab = this.active_tab_mut();
+                            tab.locked_start_sec = Some(anchor);
+                            tab.locked_end_sec = Some(anchor);
                             this.seek_to(anchor, cx);
                         }
                     } else {
@@ -1015,8 +1059,9 @@ impl ReviewApp {
                     if let (Some(anchor), Some(cur)) =
                         (this.range_anchor_sec, this.time_at_mouse_x(ev.position.x))
                     {
-                        this.locked_start_sec = Some(anchor.min(cur));
-                        this.locked_end_sec = Some(anchor.max(cur));
+                        let tab = this.active_tab_mut();
+                        tab.locked_start_sec = Some(anchor.min(cur));
+                        tab.locked_end_sec = Some(anchor.max(cur));
                         this.seek_to(cur, cx);
                     }
                 } else if this.is_scrubbing {
@@ -1048,13 +1093,11 @@ impl ReviewApp {
                         let bar_y = f32::from(bounds.origin.y) + 14.0;
                         let bar_h = 10.0;
 
-                        // Base rail
                         window.paint_quad(fill(
                             Bounds::new(point(px(track_x), px(bar_y)), size(px(track_w), px(bar_h))),
                             rail_color,
                         ));
 
-                        // Cut/layout segments when available
                         for e in &entries {
                             let x0 = track_x
                                 + ((e.output_start / duration) as f32).clamp(0.0, 1.0) * track_w;
@@ -1067,7 +1110,6 @@ impl ReviewApp {
                             ));
                         }
 
-                        // Played progress fill
                         let play_frac = (current_time / duration).clamp(0.0, 1.0) as f32;
                         let play_x = track_x + play_frac * track_w;
                         if entries.is_empty() {
@@ -1088,7 +1130,6 @@ impl ReviewApp {
                             ));
                         }
 
-                        // Active Shift+Drag selection range band
                         if let Some((st, en)) = selected_range {
                             let rx0 = track_x + ((st / duration) as f32).clamp(0.0, 1.0) * track_w;
                             let rx1 = track_x + ((en / duration) as f32).clamp(0.0, 1.0) * track_w;
@@ -1112,7 +1153,6 @@ impl ReviewApp {
                             ));
                         }
 
-                        // Feedback comment pins (and range spans for saved range notes)
                         for fb in &feedback {
                             let fx = track_x
                                 + ((fb.timestamp_sec / duration) as f32).clamp(0.0, 1.0) * track_w;
@@ -1146,7 +1186,6 @@ impl ReviewApp {
                             ));
                         }
 
-                        // Playhead needle
                         window.paint_quad(fill(
                             Bounds::new(
                                 point(px(play_x - 1.0), px(f32::from(bounds.origin.y) + 4.0)),
@@ -1162,7 +1201,8 @@ impl ReviewApp {
 
     fn render_transport_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme();
-        let rate = self.player.as_ref().map(|p| p.rate()).unwrap_or(1.0);
+        let tab = self.active_tab();
+        let rate = tab.player.as_ref().map(|p| p.rate()).unwrap_or(1.0);
         let speeds: &[f32] = &[0.75, 1.0, 1.25, 1.5, 2.0];
 
         let nav_btn = |id: &'static str, label: &'static str, delta: f64, cx: &mut Context<Self>| {
@@ -1193,7 +1233,6 @@ impl ReviewApp {
                     .items_center()
                     .gap_1p5()
                     .child(
-                        // shadcn Primary Button: Play / Pause
                         div()
                             .id("play-pause-btn")
                             .px_3()
@@ -1205,7 +1244,7 @@ impl ReviewApp {
                             .text_color(t.primary_foreground)
                             .cursor(CursorStyle::PointingHand)
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_playback(cx)))
-                            .child(if self.is_playing { "Pause" } else { "Play" }),
+                            .child(if tab.is_playing { "Pause" } else { "Play" }),
                     )
                     .child(nav_btn("back-5s", "-5s", -5.0, cx))
                     .child(nav_btn("back-1s", "-1s", -1.0, cx))
@@ -1215,7 +1254,6 @@ impl ReviewApp {
                     .child(nav_btn("fwd-5s", "+5s", 5.0, cx)),
             )
             .child(
-                // shadcn Toggle Group for playback speed
                 div()
                     .flex()
                     .items_center()
@@ -1241,7 +1279,7 @@ impl ReviewApp {
                             })
                             .cursor(CursorStyle::PointingHand)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(p) = &mut this.player {
+                                if let Some(p) = &mut this.active_tab_mut().player {
                                     p.set_rate(sp);
                                     cx.notify();
                                 }
@@ -1254,7 +1292,7 @@ impl ReviewApp {
                     .flex()
                     .items_center()
                     .gap_2p5()
-                    .when(!self.entries.is_empty(), |el| {
+                    .when(!tab.entries.is_empty(), |el| {
                         el.child(
                             div()
                                 .flex()
@@ -1295,7 +1333,6 @@ impl ReviewApp {
                         )
                     })
                     .child(
-                        // shadcn Secondary Button with amber accent dot
                         div()
                             .id("drop-comment-btn")
                             .flex()
@@ -1315,15 +1352,16 @@ impl ReviewApp {
                                 this.begin_comment(window, cx);
                             }))
                             .child(div().size(px(7.0)).rounded_full().bg(t.warning))
-                            .child(format!("Comment @ {}", format_timecode(self.current_time))),
+                            .child(format!("Comment @ {}", format_timecode(tab.current_time))),
                     ),
             )
     }
 
     fn render_composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme();
-        let start_ts = self.locked_start_sec.unwrap_or(self.current_time);
-        let range_label = match self.locked_end_sec {
+        let tab = self.active_tab();
+        let start_ts = tab.locked_start_sec.unwrap_or(tab.current_time);
+        let range_label = match tab.locked_end_sec {
             Some(en) if en > start_ts + 0.05 => {
                 format!(
                     "{} → {} ({:.1}s)",
@@ -1334,7 +1372,7 @@ impl ReviewApp {
             }
             _ => format!("@ {}", format_timecode(start_ts)),
         };
-        let has_locked = self.locked_start_sec.is_some() || self.locked_end_sec.is_some();
+        let has_locked = tab.locked_start_sec.is_some() || tab.locked_end_sec.is_some();
 
         div()
             .flex()
@@ -1344,11 +1382,7 @@ impl ReviewApp {
             .rounded_lg()
             .bg(t.card)
             .border_1()
-            .border_color(if self.locked_start_sec.is_some() {
-                t.ring
-            } else {
-                t.border
-            })
+            .border_color(if has_locked { t.ring } else { t.border })
             .child(
                 div()
                     .flex()
@@ -1384,7 +1418,8 @@ impl ReviewApp {
                                     .text_color(t.muted_foreground)
                                     .cursor(CursorStyle::PointingHand)
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.locked_start_sec = Some(this.current_time);
+                                        let tab = this.active_tab_mut();
+                                        tab.locked_start_sec = Some(tab.current_time);
                                         cx.notify();
                                     }))
                                     .child("Set In"),
@@ -1403,11 +1438,12 @@ impl ReviewApp {
                                     .text_color(t.muted_foreground)
                                     .cursor(CursorStyle::PointingHand)
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        if this.locked_start_sec.is_none() {
-                                            this.locked_start_sec =
-                                                Some((this.current_time - 2.0).max(0.0));
+                                        let tab = this.active_tab_mut();
+                                        if tab.locked_start_sec.is_none() {
+                                            tab.locked_start_sec =
+                                                Some((tab.current_time - 2.0).max(0.0));
                                         }
-                                        this.locked_end_sec = Some(this.current_time);
+                                        tab.locked_end_sec = Some(tab.current_time);
                                         cx.notify();
                                     }))
                                     .child("Set Out"),
@@ -1427,8 +1463,9 @@ impl ReviewApp {
                                         .text_color(t.muted_foreground)
                                         .cursor(CursorStyle::PointingHand)
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            this.locked_start_sec = None;
-                                            this.locked_end_sec = None;
+                                            let tab = this.active_tab_mut();
+                                            tab.locked_start_sec = None;
+                                            tab.locked_end_sec = None;
                                             cx.notify();
                                         }))
                                         .child("Clear"),
@@ -1436,7 +1473,6 @@ impl ReviewApp {
                             }),
                     )
                     .child(
-                        // shadcn Badge / Toggle pills for category
                         div()
                             .flex()
                             .items_center()
@@ -1449,7 +1485,9 @@ impl ReviewApp {
                                     .py_0p5()
                                     .rounded_md()
                                     .bg(if selected { t.primary } else { t.background })
-                                    .hover(|s| s.bg(if selected { t.primary_hover } else { t.accent }))
+                                    .hover(|s| {
+                                        s.bg(if selected { t.primary_hover } else { t.accent })
+                                    })
                                     .border_1()
                                     .border_color(if selected { t.primary } else { t.border })
                                     .text_size(px(11.0))
@@ -1494,12 +1532,12 @@ impl ReviewApp {
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme();
-        let fb_count = self.feedback.len();
+        let fb_count = self.active_tab().feedback.len();
         let vid_count = self.videos.len();
-        let active_tab = self.active_tab;
+        let active_side = self.sidebar_tab;
 
         let tab_btn = |id: &'static str, label: String, tab: SidebarTab, cx: &mut Context<Self>| {
-            let active = active_tab == tab;
+            let active = active_side == tab;
             div()
                 .id(id)
                 .flex_1()
@@ -1515,7 +1553,7 @@ impl ReviewApp {
                     t.muted_foreground
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.active_tab = tab;
+                    this.sidebar_tab = tab;
                     cx.notify();
                 }))
                 .child(label)
@@ -1530,7 +1568,6 @@ impl ReviewApp {
             .border_l_1()
             .border_color(t.border)
             .child(
-                // shadcn TabsList container
                 div()
                     .p_3()
                     .border_b_1()
@@ -1557,13 +1594,13 @@ impl ReviewApp {
                             ))
                             .child(tab_btn(
                                 "tab-videos",
-                                format!("Videos ({vid_count})"),
+                                format!("Library ({vid_count})"),
                                 SidebarTab::Videos,
                                 cx,
                             )),
                     ),
             )
-            .child(match active_tab {
+            .child(match active_side {
                 SidebarTab::Feedback => self.render_feedback_list(cx).into_any_element(),
                 SidebarTab::Transcript => self.render_transcript_list(cx).into_any_element(),
                 SidebarTab::Videos => self.render_videos_list(cx).into_any_element(),
@@ -1580,12 +1617,13 @@ impl ReviewApp {
                     .text_size(px(11.0))
                     .text_color(t.muted_foreground)
                     .child("SQLite · work/review.db")
-                    .child("⇧Drag: Range · C: Note · ⌘O"),
+                    .child("⌘1-9 Tabs · ⇧Drag Range · ⌘T"),
             )
     }
 
     fn render_feedback_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme();
+        let feedback = &self.active_tab().feedback;
         div()
             .id("feedback-scroll")
             .flex_1()
@@ -1594,7 +1632,7 @@ impl ReviewApp {
             .flex()
             .flex_col()
             .gap_2()
-            .when(self.feedback.is_empty(), |el| {
+            .when(feedback.is_empty(), |el| {
                 el.child(
                     div()
                         .p_4()
@@ -1604,10 +1642,10 @@ impl ReviewApp {
                         .border_color(t.border)
                         .text_size(px(12.0))
                         .text_color(t.muted_foreground)
-                        .child("No notes for this video yet. Press C (or click Comment) to leave timestamped feedback."),
+                        .child("No notes for this video yet. Press C or Shift+Drag on the timeline to leave timestamped feedback."),
                 )
             })
-            .children(self.feedback.iter().enumerate().map(|(idx, item)| {
+            .children(feedback.iter().enumerate().map(|(idx, item)| {
                 let ts = item.timestamp_sec;
                 let item_id = item.id;
                 let resolved = item.resolved;
@@ -1739,7 +1777,8 @@ impl ReviewApp {
 
     fn render_transcript_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme();
-        let cur_t = self.current_time;
+        let tab = self.active_tab();
+        let cur_t = tab.current_time;
         div()
             .id("transcript-scroll")
             .flex_1()
@@ -1748,7 +1787,7 @@ impl ReviewApp {
             .flex()
             .flex_col()
             .gap_1p5()
-            .when(self.transcript.is_empty(), |el| {
+            .when(tab.transcript.is_empty(), |el| {
                 el.child(
                     div()
                         .p_4()
@@ -1761,7 +1800,7 @@ impl ReviewApp {
                         .child("No synced transcript available for this video."),
                 )
             })
-            .children(self.transcript.iter().enumerate().map(|(idx, cue)| {
+            .children(tab.transcript.iter().enumerate().map(|(idx, cue)| {
                 let start = cue.start;
                 let active = cur_t >= cue.start - 0.1 && cur_t <= cue.end + 0.15;
                 div()
@@ -1797,6 +1836,7 @@ impl ReviewApp {
 
     fn render_videos_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme();
+        let active_vid = self.active_tab().video_id;
         div()
             .id("videos-scroll")
             .flex_1()
@@ -1806,10 +1846,8 @@ impl ReviewApp {
             .flex_col()
             .gap_2()
             .children(self.videos.iter().enumerate().map(|(idx, vid)| {
-                let is_current = vid.id == self.video_id;
-                let path_same_win = vid.path.clone();
-                let path_new_win = vid.path.clone();
-                let root_new_win = self.project_root.clone();
+                let is_current = vid.id == active_vid;
+                let path_open = vid.path.clone();
                 div()
                     .id(("vid-card", idx))
                     .flex()
@@ -1823,9 +1861,7 @@ impl ReviewApp {
                     .border_color(if is_current { t.ring } else { t.border })
                     .cursor(CursorStyle::PointingHand)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if !is_current {
-                            this.load_video(path_same_win.clone(), window, cx);
-                        }
+                        this.open_or_switch_tab(path_open.clone(), window, cx);
                     }))
                     .child(
                         div()
@@ -1841,47 +1877,15 @@ impl ReviewApp {
                             )
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .px_1p5()
-                                            .py_0p5()
-                                            .rounded_sm()
-                                            .bg(t.background)
-                                            .border_1()
-                                            .border_color(t.border)
-                                            .text_size(px(11.0))
-                                            .text_color(t.muted_foreground)
-                                            .child(format!(
-                                                "{} open / {}",
-                                                vid.open_count, vid.total_count
-                                            )),
-                                    )
-                                    .when(!is_current, |el| {
-                                        el.child(
-                                            div()
-                                                .id(("vid-popout", idx))
-                                                .px_1p5()
-                                                .py_0p5()
-                                                .rounded_sm()
-                                                .bg(t.background)
-                                                .hover(|s| s.bg(t.accent))
-                                                .border_1()
-                                                .border_color(t.border)
-                                                .text_size(px(11.0))
-                                                .text_color(t.foreground)
-                                                .on_click(cx.listener(move |_, _, _, cx| {
-                                                    open_or_focus_video_window(
-                                                        root_new_win.clone(),
-                                                        path_new_win.clone(),
-                                                        cx,
-                                                    );
-                                                }))
-                                                .child("↗"),
-                                        )
-                                    }),
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded_sm()
+                                    .bg(t.background)
+                                    .border_1()
+                                    .border_color(t.border)
+                                    .text_size(px(11.0))
+                                    .text_color(t.muted_foreground)
+                                    .child(format!("{} open / {}", vid.open_count, vid.total_count)),
                             ),
                     )
                     .child(
@@ -1924,14 +1928,24 @@ impl Render for ReviewApp {
             .on_action(cx.listener(|this, _: &SeekForward5, _, cx| this.seek_by(5.0, cx)))
             .on_action(cx.listener(|this, _: &SeekBack10, _, cx| this.seek_by(-10.0, cx)))
             .on_action(cx.listener(|this, _: &SeekForward10, _, cx| this.seek_by(10.0, cx)))
-            .on_action(cx.listener(|this, _: &OpenVideo, window, cx| {
-                this.open_video_dialog(false, window, cx)
+            .on_action(cx.listener(|this, _: &OpenVideoTab, window, cx| {
+                this.open_video_dialog(window, cx)
             }))
-            .on_action(cx.listener(|this, _: &OpenVideoNewWindow, window, cx| {
-                this.open_video_dialog(true, window, cx)
+            .on_action(cx.listener(|this, _: &CloseActiveTab, window, cx| {
+                let idx = this.active_tab_idx;
+                this.close_tab(idx, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &SelectTab1, w, cx| this.switch_to_tab(0, w, cx)))
+            .on_action(cx.listener(|this, _: &SelectTab2, w, cx| this.switch_to_tab(1, w, cx)))
+            .on_action(cx.listener(|this, _: &SelectTab3, w, cx| this.switch_to_tab(2, w, cx)))
+            .on_action(cx.listener(|this, _: &SelectTab4, w, cx| this.switch_to_tab(3, w, cx)))
+            .on_action(cx.listener(|this, _: &SelectTab5, w, cx| this.switch_to_tab(4, w, cx)))
+            .on_action(cx.listener(|this, _: &SelectTab6, w, cx| this.switch_to_tab(5, w, cx)))
+            .on_action(cx.listener(|this, _: &SelectTab7, w, cx| this.switch_to_tab(6, w, cx)))
+            .on_action(cx.listener(|this, _: &SelectTab8, w, cx| this.switch_to_tab(7, w, cx)))
+            .on_action(cx.listener(|this, _: &SelectTab9, w, cx| this.switch_to_tab(8, w, cx)))
             .on_action(|_: &QuitApp, _, cx| cx.quit())
-            .child(self.render_top_bar(cx))
+            .child(self.render_tab_bar(cx))
             .child(
                 div()
                     .flex()
@@ -1947,7 +1961,6 @@ impl Render for ReviewApp {
                             .p_4()
                             .gap_3()
                             .child(
-                                // Video Stage + Play/Pause Overlay
                                 div()
                                     .id("video-stage")
                                     .relative()
@@ -1970,7 +1983,9 @@ impl Render for ReviewApp {
                                     .child({
                                         #[cfg(target_os = "macos")]
                                         {
-                                            if let Some(frame) = self.current_frame.clone() {
+                                            if let Some(frame) =
+                                                self.active_tab().current_frame.clone()
+                                            {
                                                 surface(frame)
                                                     .size_full()
                                                     .object_fit(ObjectFit::Contain)
@@ -2023,12 +2038,11 @@ fn resolve_paths() -> (PathBuf, PathBuf) {
 fn main() {
     let (project_root, video_path) = resolve_paths();
 
-    // If Studio Review is already open, ask it to open a new window (or focus the existing one) and exit immediately.
+    // If Studio Review is already running, open this video as a tab in the existing window and exit.
     if try_send_to_existing_instance(&video_path) {
         return;
     }
 
-    // Bind Unix IPC socket for subsequent launches
     let _ = fs::remove_file(IPC_SOCKET_PATH);
     let _socket_guard = SocketCleanup;
     let (ipc_tx, ipc_rx) = mpsc::channel::<PathBuf>();
@@ -2047,7 +2061,7 @@ fn main() {
     }
 
     Application::new().run(move |cx: &mut App| {
-        cx.set_global(WindowRegistry::default());
+        cx.set_global(MainWindowHolder(None));
         bind_text_input_keys(cx);
         cx.bind_keys([
             KeyBinding::new("space", TogglePlay, Some("ReviewWorkspace")),
@@ -2060,12 +2074,43 @@ fn main() {
             KeyBinding::new("l", SeekForward5, Some("ReviewWorkspace")),
             KeyBinding::new("c", StartComment, Some("ReviewWorkspace")),
             KeyBinding::new("m", StartComment, Some("ReviewWorkspace")),
-            KeyBinding::new("cmd-o", OpenVideo, None),
-            KeyBinding::new("cmd-shift-o", OpenVideoNewWindow, None),
+            KeyBinding::new("cmd-o", OpenVideoTab, None),
+            KeyBinding::new("cmd-t", OpenVideoTab, None),
+            KeyBinding::new("cmd-w", CloseActiveTab, None),
+            KeyBinding::new("cmd-1", SelectTab1, None),
+            KeyBinding::new("cmd-2", SelectTab2, None),
+            KeyBinding::new("cmd-3", SelectTab3, None),
+            KeyBinding::new("cmd-4", SelectTab4, None),
+            KeyBinding::new("cmd-5", SelectTab5, None),
+            KeyBinding::new("cmd-6", SelectTab6, None),
+            KeyBinding::new("cmd-7", SelectTab7, None),
+            KeyBinding::new("cmd-8", SelectTab8, None),
+            KeyBinding::new("cmd-9", SelectTab9, None),
             KeyBinding::new("cmd-q", QuitApp, None),
         ]);
 
-        // Poll IPC channel for new video open requests from other invocations
+        let bounds = Bounds::centered(None, size(px(1440.0), px(920.0)), cx);
+        let root_init = project_root.clone();
+        let vid_init = video_path.clone();
+
+        if let Ok(handle) = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Studio Review".into()),
+                    appears_transparent: false,
+                    traffic_light_position: None,
+                }),
+                focus: true,
+                ..Default::default()
+            },
+            move |window, cx| cx.new(|cx| ReviewApp::new(root_init, vid_init, window, cx)),
+        ) {
+            cx.global_mut::<MainWindowHolder>().0 = Some(handle);
+        }
+        cx.activate(true);
+
+        // Poll IPC channel: open incoming videos as new tabs (or focus existing tab)
         let root_ipc = project_root.clone();
         cx.spawn(async move |cx| {
             loop {
@@ -2075,13 +2120,41 @@ fn main() {
                 while let Ok(new_video) = ipc_rx.try_recv() {
                     let root = root_ipc.clone();
                     let _ = cx.update(|cx| {
-                        open_or_focus_video_window(root, new_video, cx);
+                        let handle = cx.try_global::<MainWindowHolder>().and_then(|h| h.0);
+                        let delivered = handle
+                            .map(|h| {
+                                h.update(cx, |app, window, cx| {
+                                    app.open_or_switch_tab(new_video.clone(), window, cx);
+                                })
+                                .is_ok()
+                            })
+                            .unwrap_or(false);
+                        if !delivered {
+                            // Main window was closed; recreate it for this video
+                            let bounds = Bounds::centered(None, size(px(1440.0), px(920.0)), cx);
+                            if let Ok(h) = cx.open_window(
+                                WindowOptions {
+                                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                                    titlebar: Some(TitlebarOptions {
+                                        title: Some("Studio Review".into()),
+                                        appears_transparent: false,
+                                        traffic_light_position: None,
+                                    }),
+                                    focus: true,
+                                    ..Default::default()
+                                },
+                                move |window, cx| {
+                                    cx.new(|cx| ReviewApp::new(root, new_video, window, cx))
+                                },
+                            ) {
+                                cx.global_mut::<MainWindowHolder>().0 = Some(h);
+                                cx.activate(true);
+                            }
+                        }
                     });
                 }
             }
         })
         .detach();
-
-        open_or_focus_video_window(project_root.clone(), video_path.clone(), cx);
     });
 }

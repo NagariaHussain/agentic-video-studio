@@ -115,14 +115,52 @@ pub fn resolve_entry_at(entries: &[TimelineEntry], t: f64) -> Option<(&TimelineE
     entries.last().map(|e| (e, e.source_end))
 }
 
-pub fn load_timeline_map(root: &Path) -> Option<TimelineMap> {
-    let p = root.join("work/timeline_map.json");
-    let data = fs::read_to_string(p).ok()?;
-    serde_json::from_str(&data).ok()
+pub fn load_timeline_map_for(root: &Path, video_path: &Path) -> Option<TimelineMap> {
+    let mut candidates = vec![root.join("work/timeline_map.json")];
+    if let Some(parent_name) = video_path.parent().and_then(|p| p.file_name()) {
+        candidates.push(root.join("work").join(parent_name).join("timeline_map.json"));
+    }
+    for cand in candidates {
+        let Ok(data) = fs::read_to_string(&cand) else {
+            continue;
+        };
+        let Ok(tm) = serde_json::from_str::<TimelineMap>(&data) else {
+            continue;
+        };
+        if let Some(out_v) = tm.output_video.as_deref() {
+            if is_same_file(video_path, Path::new(out_v)) {
+                return Some(tm);
+            }
+        }
+    }
+    None
 }
 
-pub fn load_transcript_cues(root: &Path) -> Vec<TranscriptCue> {
-    let p = root.join("work/words_output.json");
+pub fn load_transcript_cues_for(root: &Path, video_path: &Path) -> Vec<TranscriptCue> {
+    let mut candidates = vec![root.join("work/words_output.json")];
+    if let Some(parent_name) = video_path.parent().and_then(|p| p.file_name()) {
+        candidates.insert(0, root.join("work").join(parent_name).join("words_output.json"));
+    }
+    // Only attach root words_output.json if video matches work/timeline_map.json
+    let root_tm_matches = fs::read_to_string(root.join("work/timeline_map.json"))
+        .ok()
+        .and_then(|d| serde_json::from_str::<TimelineMap>(&d).ok())
+        .and_then(|tm| tm.output_video)
+        .map(|p| is_same_file(video_path, Path::new(&p)))
+        .unwrap_or(false);
+
+    let chosen = candidates.into_iter().find(|p| {
+        if !p.exists() {
+            return false;
+        }
+        if *p == root.join("work/words_output.json") {
+            return root_tm_matches;
+        }
+        true
+    });
+    let Some(p) = chosen else {
+        return Vec::new();
+    };
     let Ok(data) = fs::read_to_string(p) else {
         return Vec::new();
     };
