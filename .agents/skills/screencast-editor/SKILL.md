@@ -39,9 +39,9 @@ uv run python scripts/transcribe.py
 2. Identify:
    - Bad takes / false starts / `[DEAD_AIR]` pauses to cut.
    - **Layout switches per cut** (in dual-track mode):
-     - `"talking_head"` — hooks, stories, key insights, conclusions (optional subtle punch-in `"zoom": 1.08`).
-     - `"pip"` — live demos & walkthroughs (screen full-frame + rounded talking-head bubble in bottom-right).
-     - `"screen_only"` — dense terminal/code where the bubble would cover UI.
+     - `"talking_head"` — hooks, stories, key insights, conclusions. Use **alternating punch-in / punch-out zoom (`1.00` ↔ `1.11`)** across consecutive talking-head jump cuts so cuts read as intentional shot-size changes rather than glitches.
+     - `"pip"` — live demos & walkthroughs using the **4:5 Frosted Glass Mat portrait card** (`280×350` inner portrait crop, `10px` live-blurred frosted mat, layered drop shadow, `bottom-left` corner by default for lead-room eyeline into the screen UI and clear of right-side controls). Also supports alternating `1.00` ↔ `1.11` zoom on consecutive PiP cuts.
+     - `"screen_only"` — dense terminal/code or full-width UI demos where even a corner portrait card would cover active widgets/variant pills.
      - `"split"` — side-by-side 68% screen / 32% camera.
    - **Intro** (`edl.intro`) and **full-screen explainer inserts** (`edl.inserts`) at major concept transitions.
    - **Transparent lower-third / callout overlays** (`edl.overlays`) anchored to exact spoken words (`anchor_word` + `reveal_sec: 0.35`).

@@ -18,7 +18,7 @@ import argparse
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
 from common import (
     OUTPUT_DIR,
@@ -68,11 +68,130 @@ def make_rounded_pip_masks(brand: dict[str, Any]) -> tuple[Path, Path]:
     return mask_path, border_path
 
 
-def pip_xy(brand: dict[str, Any]) -> tuple[int, int]:
+def make_frosted_pip_assets(brand: dict[str, Any]) -> dict[str, Path]:
+    """Generate 4x-supersampled anti-aliased masks, layered drop shadow, and frosted glass specular mat PNGs."""
+    pip = brand["pip"]
+    in_w, in_h = int(pip["width"]), int(pip["height"])
+    pad = int(pip.get("mat_pad", 10))
+    out_w, out_h = in_w + 2 * pad, in_h + 2 * pad
+    r_in = int(pip.get("border_radius", 8))
+    r_out = int(pip.get("outer_radius", 14))
+    sh_pad = 48
+    sh_w, sh_h = out_w + 2 * sh_pad, out_h + 2 * sh_pad
+    s = 4
+
+    asset_dir = WORK_DIR / "pip_glass_assets"
+    asset_dir.mkdir(parents=True, exist_ok=True)
+    in_mask_path = asset_dir / f"photo_mask_{in_w}x{in_h}_r{r_in}.png"
+    out_mask_path = asset_dir / f"glass_mask_{out_w}x{out_h}_r{r_out}.png"
+    shadow_path = asset_dir / f"glass_shadow_{out_w}x{out_h}_r{r_out}.png"
+    mat_path = asset_dir / f"glass_mat_{out_w}x{out_h}_p{pad}_r{r_in}_{r_out}.png"
+
+    # 1. Inner portrait photo alpha mask
+    in_mask_hi = Image.new("L", (in_w * s, in_h * s), 0)
+    ImageDraw.Draw(in_mask_hi).rounded_rectangle(
+        [0, 0, in_w * s - 1, in_h * s - 1], radius=r_in * s, fill=255
+    )
+    in_mask = in_mask_hi.resize((in_w, in_h), Image.Resampling.LANCZOS)
+    in_mask.save(in_mask_path)
+
+    # 2. Outer glass rounded-rect alpha mask
+    out_mask_hi = Image.new("L", (out_w * s, out_h * s), 0)
+    ImageDraw.Draw(out_mask_hi).rounded_rectangle(
+        [0, 0, out_w * s - 1, out_h * s - 1], radius=r_out * s, fill=255
+    )
+    out_mask = out_mask_hi.resize((out_w, out_h), Image.Resampling.LANCZOS)
+    out_mask.save(out_mask_path)
+
+    # 3. Layered soft drop shadow
+    sh_wide = Image.new("RGBA", (sh_w, sh_h), (0, 0, 0, 0))
+    ImageDraw.Draw(sh_wide).rounded_rectangle(
+        [sh_pad, sh_pad + 14, sh_pad + out_w - 1, sh_pad + out_h - 1 + 14],
+        radius=r_out,
+        fill=(0, 0, 0, 195),
+    )
+    sh_wide = sh_wide.filter(ImageFilter.GaussianBlur(radius=22))
+    sh_tight = Image.new("RGBA", (sh_w, sh_h), (0, 0, 0, 0))
+    ImageDraw.Draw(sh_tight).rounded_rectangle(
+        [sh_pad, sh_pad + 4, sh_pad + out_w - 1, sh_pad + out_h - 1 + 4],
+        radius=r_out,
+        fill=(0, 0, 0, 145),
+    )
+    sh_tight = sh_tight.filter(ImageFilter.GaussianBlur(radius=6))
+    Image.alpha_composite(sh_wide, sh_tight).save(shadow_path)
+
+    # 4. Frosted glass mat gradient + crisp specular rim
+    mat = Image.new("RGBA", (out_w, out_h), (0, 0, 0, 0))
+    px_mat = mat.load()
+    om_px = out_mask.load()
+    for y in range(out_h):
+        ny = y / max(1, out_h - 1)
+        for x in range(out_w):
+            a_mask = om_px[x, y]
+            if a_mask == 0:
+                continue
+            nx = x / max(1, out_w - 1)
+            t = 0.55 * ny + 0.45 * nx
+            if t < 0.35:
+                k = t / 0.35
+                r = int(round(190 * (1 - k) + 24 * k))
+                g = int(round(196 * (1 - k) + 27 * k))
+                b = int(round(210 * (1 - k) + 34 * k))
+                a = int(round(58 * (1 - k) + 178 * k))
+            else:
+                k = (t - 0.35) / 0.65
+                r = int(round(24 * (1 - k) + 12 * k))
+                g = int(round(27 * (1 - k) + 14 * k))
+                b = int(round(34 * (1 - k) + 18 * k))
+                a = int(round(178 * (1 - k) + 214 * k))
+            px_mat[x, y] = (r, g, b, int(a * a_mask / 255))
+
+    rim_hi = Image.new("RGBA", (out_w * s, out_h * s), (0, 0, 0, 0))
+    dr = ImageDraw.Draw(rim_hi)
+    dr.rounded_rectangle(
+        [0, 0, out_w * s - 1, out_h * s - 1],
+        radius=r_out * s,
+        outline=(255, 255, 255, 58),
+        width=s,
+    )
+    dr.rounded_rectangle(
+        [(pad - 1) * s, (pad - 1) * s, (pad + in_w) * s, (pad + in_h) * s],
+        radius=(r_in + 1) * s,
+        outline=(0, 0, 0, 150),
+        width=s,
+    )
+    rim = rim_hi.resize((out_w, out_h), Image.Resampling.LANCZOS)
+
+    spec = Image.new("RGBA", (out_w, out_h), (0, 0, 0, 0))
+    spx = spec.load()
+    for x in range(r_out // 2, out_w - r_out // 2):
+        fade = max(0.0, 1.0 - (x / out_w) * 0.65)
+        alpha = int(round(105 * fade))
+        if om_px[x, 1] > 128:
+            spx[x, 1] = (255, 255, 255, alpha)
+    for y in range(r_out // 2, out_h // 2):
+        fade = max(0.0, 1.0 - (y / (out_h * 0.5)))
+        alpha = int(round(65 * fade))
+        if om_px[1, y] > 128:
+            spx[1, y] = (255, 255, 255, alpha)
+
+    mat = Image.alpha_composite(Image.alpha_composite(mat, rim), spec)
+    mat.save(mat_path)
+
+    return {
+        "in_mask": in_mask_path,
+        "out_mask": out_mask_path,
+        "shadow": shadow_path,
+        "mat": mat_path,
+    }
+
+
+def pip_xy(brand: dict[str, Any], box_w: int | None = None, box_h: int | None = None) -> tuple[int, int]:
     cw, ch = int(brand["canvas"]["width"]), int(brand["canvas"]["height"])
-    pw, ph = int(brand["pip"]["width"]), int(brand["pip"]["height"])
+    pw = int(box_w if box_w is not None else brand["pip"]["width"])
+    ph = int(box_h if box_h is not None else brand["pip"]["height"])
     mx, my = int(brand["pip"]["margin_x"]), int(brand["pip"]["margin_y"])
-    corner = brand["pip"].get("corner", "bottom-right")
+    corner = brand["pip"].get("corner", "bottom-left")
     if corner == "bottom-left":
         return mx, ch - ph - my
     if corner == "top-right":
@@ -105,6 +224,7 @@ def render_cut_segment(
     brand: dict[str, Any],
     pip_mask: Path,
     pip_border: Path,
+    glass_assets: dict[str, Path] | None = None,
 ) -> float:
     """Render one frame-aligned cut segment with chosen layout, optional zoom/speed, and clean audio fades."""
     cw, ch, fps = int(brand["canvas"]["width"]), int(brand["canvas"]["height"]), int(brand["canvas"]["fps"])
@@ -162,41 +282,107 @@ def render_cut_segment(
             ]
         )
         inputs = [*in_seek, "-i", str(screen_path), *in_seek, "-i", str(cam_path), *in_seek, "-i", str(audio_wav)]
-    else:  # "pip" (screen + rounded talking-head bubble with brand accent border)
-        pw, ph = int(brand["pip"]["width"]), int(brand["pip"]["height"])
-        bw = int(brand["pip"]["border_width"])
-        px, py = pip_xy(brand)
-        fc = ";".join(
-            [
-                scale_fill("0:v", cw, ch, 1.0, "vscr"),
-                scale_fill("1:v", pw, ph, max(1.0, zoom), "vcam_raw"),
-                "[vcam_raw]format=rgba[vcam_rgba]",
-                "[3:v]format=gray[pmask]",
-                "[vcam_rgba][pmask]alphamerge[vpip]",
-                f"[vscr][vpip]overlay=x={px}:y={py}:shortest=1[vtmp]",
-                f"[vtmp][4:v]overlay=x={px - bw}:y={py - bw}:shortest=1,format=yuv420p[vout]",
-                f"[2:a]{af_expr}[aout]",
+    else:  # "pip" (frosted_glass 4:5 portrait card by default, or classic rounded bubble)
+        pip_cfg = brand["pip"]
+        if pip_cfg.get("style", "frosted_glass") == "frosted_glass" and glass_assets:
+            in_w, in_h = int(pip_cfg["width"]), int(pip_cfg["height"])
+            pad = int(pip_cfg.get("mat_pad", 10))
+            out_w, out_h = in_w + 2 * pad, in_h + 2 * pad
+            out_x, out_y = pip_xy(brand, out_w, out_h)
+            in_x, in_y = out_x + pad, out_y + pad
+            sh_pad = 48
+            sh_x, sh_y = out_x - sh_pad, out_y - sh_pad
+            blur_sigma = float(pip_cfg.get("blur_sigma", 18))
+            cam_w = int(manifest["cam"].get("width") or cw)
+            cam_h = int(manifest["cam"].get("height") or ch)
+            cam_cx = float(pip_cfg.get("cam_center_x", 0.5))
+            cam_cy = float(pip_cfg.get("cam_center_y", 0.46))
+            z = max(1.0, zoom)
+            crop_h = int(round((cam_h / z) / 2.0) * 2)
+            crop_w = int(round((crop_h * (in_w / in_h)) / 2.0) * 2)
+            crop_x = max(0, min(cam_w - crop_w, int(round(cam_w * cam_cx)) - crop_w // 2))
+            crop_y = max(0, min(cam_h - crop_h, int(round(cam_h * cam_cy)) - crop_h // 2))
+            n_frames = max(1, round(out_dur * fps))
+            fc = ";".join(
+                [
+                    f"[0:v]trim=start=0:end={src_dur:.4f},setpts={pts_expr},fps={fps},"
+                    f"scale={cw}:{ch}:force_original_aspect_ratio=increase,crop={cw}:{ch},setsar=1,split=2[vscr][vscr_b]",
+                    f"[vscr_b]crop={out_w}:{out_h}:{out_x}:{out_y},gblur=sigma={blur_sigma:.1f},format=rgba[vblur_rgba]",
+                    "[4:v]format=gray[omask]",
+                    "[vblur_rgba][omask]alphamerge[vblur_cut]",
+                    f"[1:v]trim=start=0:end={src_dur:.4f},setpts={pts_expr},fps={fps},"
+                    f"crop={crop_w}:{crop_h}:{crop_x}:{crop_y},scale={in_w}:{in_h}:flags=lanczos,setsar=1,format=rgba[vcam_rgba]",
+                    "[3:v]format=gray[imask]",
+                    "[vcam_rgba][imask]alphamerge[vcam_cut]",
+                    f"[vscr][5:v]overlay=x={sh_x}:y={sh_y}:shortest=1[v1]",
+                    f"[v1][vblur_cut]overlay=x={out_x}:y={out_y}:shortest=1[v2]",
+                    f"[v2][6:v]overlay=x={out_x}:y={out_y}:shortest=1[v3]",
+                    f"[v3][vcam_cut]overlay=x={in_x}:y={in_y}:shortest=1,format=yuv420p,trim=end_frame={n_frames}[vout]",
+                    f"[2:a]{af_expr}[aout]",
+                ]
+            )
+            inputs = [
+                *in_seek,
+                "-i",
+                str(screen_path),
+                *in_seek,
+                "-i",
+                str(cam_path),
+                *in_seek,
+                "-i",
+                str(audio_wav),
+                "-loop",
+                "1",
+                "-i",
+                str(glass_assets["in_mask"]),
+                "-loop",
+                "1",
+                "-i",
+                str(glass_assets["out_mask"]),
+                "-loop",
+                "1",
+                "-i",
+                str(glass_assets["shadow"]),
+                "-loop",
+                "1",
+                "-i",
+                str(glass_assets["mat"]),
             ]
-        )
-        inputs = [
-            *in_seek,
-            "-i",
-            str(screen_path),
-            *in_seek,
-            "-i",
-            str(cam_path),
-            *in_seek,
-            "-i",
-            str(audio_wav),
-            "-loop",
-            "1",
-            "-i",
-            str(pip_mask),
-            "-loop",
-            "1",
-            "-i",
-            str(pip_border),
-        ]
+        else:
+            pw, ph = int(pip_cfg["width"]), int(pip_cfg["height"])
+            bw = int(pip_cfg["border_width"])
+            px, py = pip_xy(brand)
+            fc = ";".join(
+                [
+                    scale_fill("0:v", cw, ch, 1.0, "vscr"),
+                    scale_fill("1:v", pw, ph, max(1.0, zoom), "vcam_raw"),
+                    "[vcam_raw]format=rgba[vcam_rgba]",
+                    "[3:v]format=gray[pmask]",
+                    "[vcam_rgba][pmask]alphamerge[vpip]",
+                    f"[vscr][vpip]overlay=x={px}:y={py}:shortest=1[vtmp]",
+                    f"[vtmp][4:v]overlay=x={px - bw}:y={py - bw}:shortest=1,format=yuv420p[vout]",
+                    f"[2:a]{af_expr}[aout]",
+                ]
+            )
+            inputs = [
+                *in_seek,
+                "-i",
+                str(screen_path),
+                *in_seek,
+                "-i",
+                str(cam_path),
+                *in_seek,
+                "-i",
+                str(audio_wav),
+                "-loop",
+                "1",
+                "-i",
+                str(pip_mask),
+                "-loop",
+                "1",
+                "-i",
+                str(pip_border),
+            ]
 
     cmd = [
         "ffmpeg",
@@ -401,6 +587,11 @@ def main() -> None:
     seg_dir = WORK_DIR / "segments"
     seg_dir.mkdir(parents=True, exist_ok=True)
     pip_mask, pip_border = make_rounded_pip_masks(brand)
+    glass_assets = (
+        make_frosted_pip_assets(brand)
+        if brand.get("pip", {}).get("style", "frosted_glass") == "frosted_glass"
+        else None
+    )
 
     timeline_entries: list[dict[str, Any]] = []
     seg_files: list[Path] = []
@@ -445,6 +636,7 @@ def main() -> None:
             brand=brand,
             pip_mask=pip_mask,
             pip_border=pip_border,
+            glass_assets=glass_assets,
         )
         seg_files.append(seg_path)
         timeline_entries.append(
