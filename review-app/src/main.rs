@@ -89,10 +89,12 @@ fn try_send_to_existing_instance(video_path: &Path) -> bool {
     stream.write_all(line.as_bytes()).is_ok()
 }
 
-struct SocketCleanup;
+struct SocketCleanup(Option<&'static str>);
 impl Drop for SocketCleanup {
     fn drop(&mut self) {
-        let _ = fs::remove_file(IPC_SOCKET_PATH);
+        if let Some(path) = self.0 {
+            let _ = fs::remove_file(path);
+        }
     }
 }
 
@@ -238,6 +240,7 @@ struct ReviewApp {
     theme_mode: ThemeMode,
     sidebar_tab: SidebarTab,
     cmd_held: bool,
+    dev_mode: bool,
     focus_handle: FocusHandle,
 }
 
@@ -245,18 +248,29 @@ impl ReviewApp {
     fn new(
         project_root: PathBuf,
         initial_video: PathBuf,
+        dev_mode: bool,
+        seed_comment: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let db = ReviewDb::open(&project_root).expect("failed to open SQLite review database");
+        let db = if dev_mode {
+            ReviewDb::open_at(PathBuf::from("/tmp/studio-review-dev.db"))
+                .expect("failed to open dev SQLite review database")
+        } else {
+            ReviewDb::open(&project_root).expect("failed to open SQLite review database")
+        };
         let first_tab = VideoTab::open(&project_root, &db, initial_video);
         let videos = db.list_videos().unwrap_or_default();
 
         let comment_input = cx.new(|cx| {
-            TextInput::new(
-                "Add timestamped feedback… (Enter to save, Esc to cancel)",
+            let mut input = TextInput::new(
+                "Add timestamped feedback… (Enter to save, Shift+Enter newline, Esc cancel)",
                 cx,
-            )
+            );
+            if let Some(seed) = seed_comment.as_deref() {
+                input.set_text(seed.to_string(), cx);
+            }
+            input
         });
 
         cx.subscribe_in(
@@ -305,8 +319,18 @@ impl ReviewApp {
         .detach();
 
         let focus_handle = cx.focus_handle();
-        window.focus(&focus_handle);
-        window.set_window_title(&format!("BWH Review — {}", first_tab.parent_and_filename()));
+        if seed_comment.is_some() {
+            let input_focus = comment_input.read(cx).focus_handle(cx);
+            window.focus(&input_focus);
+        } else {
+            window.focus(&focus_handle);
+        }
+        let title_prefix = if dev_mode {
+            "BWH Review [TEST]"
+        } else {
+            "BWH Review"
+        };
+        window.set_window_title(&format!("{title_prefix} — {}", first_tab.parent_and_filename()));
 
         Self {
             project_root,
@@ -327,6 +351,7 @@ impl ReviewApp {
             theme_mode: ThemeMode::Dark,
             sidebar_tab: SidebarTab::Feedback,
             cmd_held: false,
+            dev_mode,
             focus_handle,
         }
     }
@@ -1833,12 +1858,15 @@ impl ReviewApp {
             .child(
                 div()
                     .flex()
-                    .items_center()
+                    .items_end()
                     .gap_2()
-                    .child(div().flex_1().child(self.comment_input.clone()))
+                    .w_full()
+                    .min_w_0()
+                    .child(div().flex_1().min_w_0().child(self.comment_input.clone()))
                     .child(
                         div()
                             .id("save-comment-btn")
+                            .flex_shrink_0()
                             .px_4()
                             .py_2()
                             .rounded_md()
@@ -1941,7 +1969,11 @@ impl ReviewApp {
                     .border_color(t.border)
                     .text_size(px(11.0))
                     .text_color(t.muted_foreground)
-                    .child("SQLite · work/review.db")
+                    .child(if self.dev_mode {
+                        "SQLite · /tmp/studio-review-dev.db"
+                    } else {
+                        "SQLite · work/review.db"
+                    })
                     .child("J/K/L Shuttle · I/O · ,/. · C"),
             )
     }
@@ -1990,6 +2022,8 @@ impl ReviewApp {
                     .id(("fb-card", idx))
                     .flex()
                     .flex_col()
+                    .w_full()
+                    .min_w_0()
                     .gap_2()
                     .p_3()
                     .rounded_lg()
@@ -2081,6 +2115,8 @@ impl ReviewApp {
                     )
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
                             .text_size(px(13.0))
                             .text_color(if resolved {
                                 t.muted_foreground
@@ -2380,7 +2416,14 @@ impl Render for ReviewApp {
     }
 }
 
-fn resolve_paths() -> (PathBuf, PathBuf) {
+struct LaunchArgs {
+    project_root: PathBuf,
+    video_path: PathBuf,
+    dev_mode: bool,
+    seed_comment: Option<String>,
+}
+
+fn parse_launch_args() -> LaunchArgs {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let project_root = if cwd.join("output/final.mp4").exists() || cwd.join("work").exists() {
         cwd
@@ -2390,37 +2433,68 @@ fn resolve_paths() -> (PathBuf, PathBuf) {
         cwd
     };
 
-    let video_path = std::env::args()
-        .nth(1)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| project_root.join("output/final.mp4"));
+    let mut dev_mode = false;
+    let mut seed_comment: Option<String> = None;
+    let mut positional_video: Option<PathBuf> = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--dev" | "--test" => dev_mode = true,
+            "--seed-comment" => {
+                if let Some(val) = args.next() {
+                    seed_comment = Some(val);
+                }
+            }
+            other if !other.starts_with("--") && positional_video.is_none() => {
+                positional_video = Some(PathBuf::from(other));
+            }
+            _ => {}
+        }
+    }
 
-    (project_root, video_path)
+    let video_path = positional_video.unwrap_or_else(|| project_root.join("output/final.mp4"));
+    LaunchArgs {
+        project_root,
+        video_path,
+        dev_mode,
+        seed_comment,
+    }
 }
 
 fn main() {
-    let (project_root, video_path) = resolve_paths();
+    let launch = parse_launch_args();
+    let project_root = launch.project_root;
+    let video_path = launch.video_path;
+    let dev_mode = launch.dev_mode;
+    let seed_comment = launch.seed_comment;
 
-    // If Studio Review is already running, open this video as a tab in the existing window and exit.
-    if try_send_to_existing_instance(&video_path) {
+    // In normal mode, if Studio Review is already running, open this video as a tab in the existing window and exit.
+    // In --dev/--test mode, run completely isolated without touching the production socket or database.
+    if !dev_mode && try_send_to_existing_instance(&video_path) {
         return;
     }
 
-    let _ = fs::remove_file(IPC_SOCKET_PATH);
-    let _socket_guard = SocketCleanup;
+    let _socket_guard = if dev_mode {
+        SocketCleanup(None)
+    } else {
+        let _ = fs::remove_file(IPC_SOCKET_PATH);
+        SocketCleanup(Some(IPC_SOCKET_PATH))
+    };
     let (ipc_tx, ipc_rx) = mpsc::channel::<PathBuf>();
-    if let Ok(listener) = UnixListener::bind(IPC_SOCKET_PATH) {
-        std::thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                let reader = BufReader::new(stream);
-                for line in reader.lines().map_while(Result::ok) {
-                    let trimmed = line.trim();
-                    if !trimmed.is_empty() {
-                        let _ = ipc_tx.send(PathBuf::from(trimmed));
+    if !dev_mode {
+        if let Ok(listener) = UnixListener::bind(IPC_SOCKET_PATH) {
+            std::thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    let reader = BufReader::new(stream);
+                    for line in reader.lines().map_while(Result::ok) {
+                        let trimmed = line.trim();
+                        if !trimmed.is_empty() {
+                            let _ = ipc_tx.send(PathBuf::from(trimmed));
+                        }
                     }
                 }
-            }
-        });
+            });
+        }
     }
 
     Application::new().run(move |cx: &mut App| {
@@ -2539,6 +2613,7 @@ fn main() {
         let bounds = Bounds::centered(None, size(px(1440.0), px(920.0)), cx);
         let root_init = project_root.clone();
         let vid_init = video_path.clone();
+        let seed_init = seed_comment.clone();
 
         if let Ok(handle) = cx.open_window(
             WindowOptions {
@@ -2547,7 +2622,9 @@ fn main() {
                 focus: true,
                 ..Default::default()
             },
-            move |window, cx| cx.new(|cx| ReviewApp::new(root_init, vid_init, window, cx)),
+            move |window, cx| {
+                cx.new(|cx| ReviewApp::new(root_init, vid_init, dev_mode, seed_init, window, cx))
+            },
         ) {
             cx.global_mut::<MainWindowHolder>().0 = Some(handle);
         }
@@ -2583,7 +2660,9 @@ fn main() {
                                     ..Default::default()
                                 },
                                 move |window, cx| {
-                                    cx.new(|cx| ReviewApp::new(root, new_video, window, cx))
+                                    cx.new(|cx| {
+                                        ReviewApp::new(root, new_video, dev_mode, None, window, cx)
+                                    })
                                 },
                             ) {
                                 cx.global_mut::<MainWindowHolder>().0 = Some(h);

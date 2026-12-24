@@ -39,6 +39,12 @@ fn canonical_str(path: &Path) -> String {
 impl ReviewDb {
     pub fn open(project_root: &Path) -> SqlResult<Self> {
         let db_path = project_root.join("work/review.db");
+        let db = Self::open_at(db_path)?;
+        db.migrate_legacy_json(project_root);
+        Ok(db)
+    }
+
+    pub fn open_at(db_path: PathBuf) -> SqlResult<Self> {
         if let Some(parent) = db_path.parent() {
             let _ = fs::create_dir_all(parent);
         }
@@ -83,9 +89,7 @@ impl ReviewDb {
             [],
         );
 
-        let db = Self { conn, db_path };
-        db.migrate_legacy_json(project_root);
-        Ok(db)
+        Ok(Self { conn, db_path })
     }
 
     pub fn path(&self) -> &Path {
