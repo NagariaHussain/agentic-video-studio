@@ -5,8 +5,13 @@ mod text_input;
 mod theme;
 
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "macos")]
@@ -15,9 +20,10 @@ use core_foundation::base::TCFType;
 use core_video::pixel_buffer::CVPixelBuffer;
 use gpui::{
     App, Application, Bounds, ClipboardItem, Context, CursorStyle, Entity, FocusHandle, Focusable,
-    KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PathBuilder,
-    PathPromptOptions, Pixels, SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions,
-    actions, canvas, div, fill, point, prelude::*, px, rgb, rgba, size, surface,
+    Global, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
+    PathBuilder, PathPromptOptions, Pixels, SharedString, TitlebarOptions, Window, WindowBounds,
+    WindowHandle, WindowOptions, actions, canvas, div, fill, point, prelude::*, px, rgb, rgba,
+    size, surface,
 };
 
 use db::{ReviewDb, VideoRecord};
@@ -42,9 +48,105 @@ actions!(
         PausePlayback,
         StartComment,
         OpenVideo,
+        OpenVideoNewWindow,
         QuitApp,
     ]
 );
+
+const IPC_SOCKET_PATH: &str = "/tmp/studio-review.sock";
+
+#[derive(Default)]
+struct WindowRegistry {
+    windows: HashMap<PathBuf, WindowHandle<ReviewApp>>,
+    cascade_index: usize,
+}
+
+impl Global for WindowRegistry {}
+
+fn canonical_video_path(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn try_send_to_existing_instance(video_path: &Path) -> bool {
+    let Ok(mut stream) = UnixStream::connect(IPC_SOCKET_PATH) else {
+        return false;
+    };
+    let canon = canonical_video_path(video_path);
+    let line = format!("{}\n", canon.to_string_lossy());
+    stream.write_all(line.as_bytes()).is_ok()
+}
+
+struct SocketCleanup;
+impl Drop for SocketCleanup {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(IPC_SOCKET_PATH);
+    }
+}
+
+fn open_or_focus_video_window(project_root: PathBuf, video_path: PathBuf, cx: &mut App) {
+    let canon = canonical_video_path(&video_path);
+
+    // 1. If a live window is already showing this exact video, bring it to front.
+    let existing = cx
+        .try_global::<WindowRegistry>()
+        .and_then(|reg| reg.windows.get(&canon).copied());
+    if let Some(handle) = existing {
+        let still_alive = handle
+            .update(cx, |_app, window, _cx| {
+                window.activate_window();
+            })
+            .is_ok();
+        if still_alive {
+            cx.activate(true);
+            return;
+        }
+        // Closed earlier — prune stale entry.
+        if cx.has_global::<WindowRegistry>() {
+            cx.global_mut::<WindowRegistry>().windows.remove(&canon);
+        }
+    }
+
+    // 2. Otherwise open a brand-new cascaded window for this video.
+    let cascade = cx
+        .try_global::<WindowRegistry>()
+        .map(|r| r.cascade_index % 6)
+        .unwrap_or(0);
+    let mut bounds = Bounds::centered(None, size(px(1440.0), px(900.0)), cx);
+    let offset = px((cascade as f32) * 32.0);
+    bounds.origin.x += offset;
+    bounds.origin.y += offset;
+
+    let title = format!(
+        "Studio Review — {}",
+        canon
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("video.mp4")
+    );
+    let root_for_win = project_root.clone();
+    let path_for_win = canon.clone();
+
+    if let Ok(handle) = cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some(title.into()),
+                appears_transparent: false,
+                traffic_light_position: None,
+            }),
+            focus: true,
+            ..Default::default()
+        },
+        move |window, cx| cx.new(|cx| ReviewApp::new(root_for_win, path_for_win, window, cx)),
+    ) {
+        if cx.has_global::<WindowRegistry>() {
+            let reg = cx.global_mut::<WindowRegistry>();
+            reg.windows.insert(canon, handle);
+            reg.cascade_index += 1;
+        }
+        cx.activate(true);
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SidebarTab {
@@ -402,32 +504,54 @@ impl ReviewApp {
         cx.notify();
     }
 
-    fn open_video_dialog(&mut self, cx: &mut Context<Self>) {
-        if let Some(p) = &self.player {
-            p.pause();
-            self.is_playing = false;
+    fn open_video_dialog(&mut self, in_new_window: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !in_new_window {
+            if let Some(p) = &self.player {
+                p.pause();
+                self.is_playing = false;
+            }
         }
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open Video to Review".into()),
+            prompt: Some(
+                if in_new_window {
+                    "Open Video in New Window"
+                } else {
+                    "Open Video to Review"
+                }
+                .into(),
+            ),
         });
+        let root = self.project_root.clone();
+        let win_handle = window.window_handle();
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await {
                 if let Some(path) = paths.into_iter().next() {
-                    let _ = this.update(cx, |app, cx| {
-                        app.load_video(path, cx);
-                    });
+                    if in_new_window {
+                        let _ = cx.update(|cx| {
+                            open_or_focus_video_window(root, path, cx);
+                        });
+                    } else {
+                        let _ = win_handle.update(cx, |_, window, cx| {
+                            let _ = this.update(cx, |app, cx| {
+                                app.load_video(path, window, cx);
+                            });
+                        });
+                    }
                 }
             }
         })
         .detach();
     }
 
-    fn load_video(&mut self, new_path: PathBuf, cx: &mut Context<Self>) {
-        self.video_path = new_path.clone();
-        self.player = VideoPlayer::open(&new_path);
+    fn load_video(&mut self, new_path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let old_canon = canonical_video_path(&self.video_path);
+        let new_canon = canonical_video_path(&new_path);
+
+        self.video_path = new_canon.clone();
+        self.player = VideoPlayer::open(&new_canon);
         #[cfg(target_os = "macos")]
         {
             self.current_frame = None;
@@ -442,7 +566,7 @@ impl ReviewApp {
         let matches_timeline = timeline
             .as_ref()
             .and_then(|t| t.output_video.as_deref())
-            .map(|p| is_same_file(&new_path, std::path::Path::new(p)))
+            .map(|p| is_same_file(&new_canon, std::path::Path::new(p)))
             .unwrap_or(false);
 
         self.entries = if matches_timeline {
@@ -470,10 +594,31 @@ impl ReviewApp {
 
         self.video_id = self
             .db
-            .upsert_video(&new_path, self.duration)
+            .upsert_video(&new_canon, self.duration)
             .unwrap_or(self.video_id);
         self.refresh_db_lists();
         self.active_tab = SidebarTab::Feedback;
+
+        // Update window title and WindowRegistry key for this window
+        let title = format!(
+            "Studio Review — {}",
+            new_canon
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("video.mp4")
+        );
+        window.set_window_title(&title);
+        if let Some(typed_handle) = window.window_handle().downcast::<ReviewApp>() {
+            if cx.has_global::<WindowRegistry>() {
+                let reg = cx.global_mut::<WindowRegistry>();
+                if old_canon != new_canon {
+                    if reg.windows.get(&old_canon) == Some(&typed_handle) {
+                        reg.windows.remove(&old_canon);
+                    }
+                }
+                reg.windows.insert(new_canon, typed_handle);
+            }
+        }
         cx.notify();
     }
 
@@ -576,7 +721,7 @@ impl ReviewApp {
                     )
                     .child(div().w(px(1.0)).h(px(18.0)).bg(t.border))
                     .child(
-                        // shadcn Outline Button: Open Video
+                        // shadcn Outline Button: Open Video (current window)
                         div()
                             .id("open-video-btn")
                             .px_2p5()
@@ -589,8 +734,29 @@ impl ReviewApp {
                             .border_color(t.border)
                             .text_size(px(12.0))
                             .text_color(t.foreground)
-                            .on_click(cx.listener(|this, _, _, cx| this.open_video_dialog(cx)))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_video_dialog(false, window, cx)
+                            }))
                             .child("Open…"),
+                    )
+                    .child(
+                        // shadcn Outline Button: Open Video in a New Window
+                        div()
+                            .id("new-window-btn")
+                            .px_2p5()
+                            .py_1()
+                            .rounded_md()
+                            .cursor(CursorStyle::PointingHand)
+                            .bg(t.background)
+                            .hover(|s| s.bg(t.accent))
+                            .border_1()
+                            .border_color(t.border)
+                            .text_size(px(12.0))
+                            .text_color(t.muted_foreground)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_video_dialog(true, window, cx)
+                            }))
+                            .child("+ Window"),
                     )
                     .child(
                         div()
@@ -1641,7 +1807,9 @@ impl ReviewApp {
             .gap_2()
             .children(self.videos.iter().enumerate().map(|(idx, vid)| {
                 let is_current = vid.id == self.video_id;
-                let path_clone = vid.path.clone();
+                let path_same_win = vid.path.clone();
+                let path_new_win = vid.path.clone();
+                let root_new_win = self.project_root.clone();
                 div()
                     .id(("vid-card", idx))
                     .flex()
@@ -1654,9 +1822,9 @@ impl ReviewApp {
                     .border_1()
                     .border_color(if is_current { t.ring } else { t.border })
                     .cursor(CursorStyle::PointingHand)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         if !is_current {
-                            this.load_video(path_clone.clone(), cx);
+                            this.load_video(path_same_win.clone(), window, cx);
                         }
                     }))
                     .child(
@@ -1673,15 +1841,47 @@ impl ReviewApp {
                             )
                             .child(
                                 div()
-                                    .px_1p5()
-                                    .py_0p5()
-                                    .rounded_sm()
-                                    .bg(t.background)
-                                    .border_1()
-                                    .border_color(t.border)
-                                    .text_size(px(11.0))
-                                    .text_color(t.muted_foreground)
-                                    .child(format!("{} open / {}", vid.open_count, vid.total_count)),
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .px_1p5()
+                                            .py_0p5()
+                                            .rounded_sm()
+                                            .bg(t.background)
+                                            .border_1()
+                                            .border_color(t.border)
+                                            .text_size(px(11.0))
+                                            .text_color(t.muted_foreground)
+                                            .child(format!(
+                                                "{} open / {}",
+                                                vid.open_count, vid.total_count
+                                            )),
+                                    )
+                                    .when(!is_current, |el| {
+                                        el.child(
+                                            div()
+                                                .id(("vid-popout", idx))
+                                                .px_1p5()
+                                                .py_0p5()
+                                                .rounded_sm()
+                                                .bg(t.background)
+                                                .hover(|s| s.bg(t.accent))
+                                                .border_1()
+                                                .border_color(t.border)
+                                                .text_size(px(11.0))
+                                                .text_color(t.foreground)
+                                                .on_click(cx.listener(move |_, _, _, cx| {
+                                                    open_or_focus_video_window(
+                                                        root_new_win.clone(),
+                                                        path_new_win.clone(),
+                                                        cx,
+                                                    );
+                                                }))
+                                                .child("↗"),
+                                        )
+                                    }),
                             ),
                     )
                     .child(
@@ -1724,7 +1924,12 @@ impl Render for ReviewApp {
             .on_action(cx.listener(|this, _: &SeekForward5, _, cx| this.seek_by(5.0, cx)))
             .on_action(cx.listener(|this, _: &SeekBack10, _, cx| this.seek_by(-10.0, cx)))
             .on_action(cx.listener(|this, _: &SeekForward10, _, cx| this.seek_by(10.0, cx)))
-            .on_action(cx.listener(|this, _: &OpenVideo, _, cx| this.open_video_dialog(cx)))
+            .on_action(cx.listener(|this, _: &OpenVideo, window, cx| {
+                this.open_video_dialog(false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &OpenVideoNewWindow, window, cx| {
+                this.open_video_dialog(true, window, cx)
+            }))
             .on_action(|_: &QuitApp, _, cx| cx.quit())
             .child(self.render_top_bar(cx))
             .child(
@@ -1818,7 +2023,31 @@ fn resolve_paths() -> (PathBuf, PathBuf) {
 fn main() {
     let (project_root, video_path) = resolve_paths();
 
+    // If Studio Review is already open, ask it to open a new window (or focus the existing one) and exit immediately.
+    if try_send_to_existing_instance(&video_path) {
+        return;
+    }
+
+    // Bind Unix IPC socket for subsequent launches
+    let _ = fs::remove_file(IPC_SOCKET_PATH);
+    let _socket_guard = SocketCleanup;
+    let (ipc_tx, ipc_rx) = mpsc::channel::<PathBuf>();
+    if let Ok(listener) = UnixListener::bind(IPC_SOCKET_PATH) {
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let reader = BufReader::new(stream);
+                for line in reader.lines().map_while(Result::ok) {
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() {
+                        let _ = ipc_tx.send(PathBuf::from(trimmed));
+                    }
+                }
+            }
+        });
+    }
+
     Application::new().run(move |cx: &mut App| {
+        cx.set_global(WindowRegistry::default());
         bind_text_input_keys(cx);
         cx.bind_keys([
             KeyBinding::new("space", TogglePlay, Some("ReviewWorkspace")),
@@ -1832,28 +2061,27 @@ fn main() {
             KeyBinding::new("c", StartComment, Some("ReviewWorkspace")),
             KeyBinding::new("m", StartComment, Some("ReviewWorkspace")),
             KeyBinding::new("cmd-o", OpenVideo, None),
+            KeyBinding::new("cmd-shift-o", OpenVideoNewWindow, None),
             KeyBinding::new("cmd-q", QuitApp, None),
         ]);
 
-        let bounds = Bounds::centered(None, size(px(1440.0), px(900.0)), cx);
-        let root = project_root.clone();
-        let video = video_path.clone();
+        // Poll IPC channel for new video open requests from other invocations
+        let root_ipc = project_root.clone();
+        cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(60))
+                    .await;
+                while let Ok(new_video) = ipc_rx.try_recv() {
+                    let root = root_ipc.clone();
+                    let _ = cx.update(|cx| {
+                        open_or_focus_video_window(root, new_video, cx);
+                    });
+                }
+            }
+        })
+        .detach();
 
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Studio Review".into()),
-                    appears_transparent: false,
-                    traffic_light_position: None,
-                }),
-                focus: true,
-                ..Default::default()
-            },
-            move |window, cx| cx.new(|cx| ReviewApp::new(root, video, window, cx)),
-        )
-        .expect("failed to open GPUI review window");
-
-        cx.activate(true);
+        open_or_focus_video_window(project_root.clone(), video_path.clone(), cx);
     });
 }

@@ -42,6 +42,7 @@ impl ReviewDb {
             let _ = fs::create_dir_all(parent);
         }
         let conn = Connection::open(&db_path)?;
+        conn.busy_timeout(std::time::Duration::from_millis(5000))?;
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
