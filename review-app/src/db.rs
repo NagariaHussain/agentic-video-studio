@@ -288,6 +288,54 @@ impl ReviewDb {
         Ok(self.conn.last_insert_rowid())
     }
 
+    pub fn data_version(&self) -> i64 {
+        self.conn
+            .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
+            .unwrap_or(0)
+    }
+
+    pub fn find_video(
+        &self,
+        video_id: Option<i64>,
+        video_query: Option<&str>,
+    ) -> SqlResult<Option<VideoRecord>> {
+        let videos = self.list_videos()?;
+        if let Some(id) = video_id {
+            return Ok(videos.into_iter().find(|v| v.id == id));
+        }
+        if let Some(q) = video_query.map(str::trim).filter(|s| !s.is_empty()) {
+            let q_canon = canonical_str(Path::new(q));
+            if let Some(v) = videos
+                .iter()
+                .find(|v| v.path.to_string_lossy() == q_canon || v.path.to_string_lossy() == q)
+            {
+                return Ok(Some(v.clone()));
+            }
+            let q_lower = q.to_lowercase();
+            if let Some(v) = videos.iter().find(|v| {
+                v.path.to_string_lossy().to_lowercase().ends_with(&q_lower)
+                    || v.filename.to_lowercase() == q_lower
+            }) {
+                return Ok(Some(v.clone()));
+            }
+            if let Some(v) = videos.iter().find(|v| {
+                v.path.to_string_lossy().to_lowercase().contains(&q_lower)
+                    || v.filename.to_lowercase().contains(&q_lower)
+            }) {
+                return Ok(Some(v.clone()));
+            }
+            return Ok(None);
+        }
+        Ok(videos.into_iter().next())
+    }
+
+    pub fn set_resolved(&self, feedback_id: i64, resolved: bool) -> SqlResult<usize> {
+        self.conn.execute(
+            "UPDATE feedback SET resolved = ?1 WHERE id = ?2",
+            params![if resolved { 1 } else { 0 }, feedback_id],
+        )
+    }
+
     pub fn toggle_resolved(&self, feedback_id: i64) -> SqlResult<()> {
         self.conn.execute(
             "UPDATE feedback SET resolved = CASE WHEN resolved = 0 THEN 1 ELSE 0 END WHERE id = ?1",
@@ -296,9 +344,8 @@ impl ReviewDb {
         Ok(())
     }
 
-    pub fn delete_feedback(&self, feedback_id: i64) -> SqlResult<()> {
+    pub fn delete_feedback(&self, feedback_id: i64) -> SqlResult<usize> {
         self.conn
-            .execute("DELETE FROM feedback WHERE id = ?1", params![feedback_id])?;
-        Ok(())
+            .execute("DELETE FROM feedback WHERE id = ?1", params![feedback_id])
     }
 }

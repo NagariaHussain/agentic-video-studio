@@ -1,4 +1,5 @@
 mod db;
+mod mcp;
 mod model;
 mod player;
 mod text_input;
@@ -241,6 +242,8 @@ struct ReviewApp {
     sidebar_tab: SidebarTab,
     cmd_held: bool,
     dev_mode: bool,
+    last_db_version: i64,
+    last_db_poll: Instant,
     focus_handle: FocusHandle,
 }
 
@@ -332,6 +335,8 @@ impl ReviewApp {
         };
         window.set_window_title(&format!("{title_prefix} — {}", first_tab.parent_and_filename()));
 
+        let last_db_version = db.data_version();
+
         Self {
             project_root,
             db,
@@ -352,6 +357,8 @@ impl ReviewApp {
             sidebar_tab: SidebarTab::Feedback,
             cmd_held: false,
             dev_mode,
+            last_db_version,
+            last_db_poll: Instant::now(),
             focus_handle,
         }
     }
@@ -565,6 +572,20 @@ impl ReviewApp {
         }
         if let Some((vid, p)) = pos_to_save {
             self.db.update_video_position(vid, p);
+        }
+
+        // Auto-refresh comments if an external MCP client modified SQLite
+        if now.duration_since(self.last_db_poll) >= Duration::from_millis(500) {
+            self.last_db_poll = now;
+            let ver = self.db.data_version();
+            if ver != self.last_db_version {
+                self.last_db_version = ver;
+                for tab in &mut self.tabs {
+                    tab.feedback = self.db.list_feedback(tab.video_id).unwrap_or_default();
+                }
+                self.videos = self.db.list_videos().unwrap_or_default();
+                dirty = true;
+            }
         }
 
         if dirty {
@@ -2461,7 +2482,71 @@ fn parse_launch_args() -> LaunchArgs {
     }
 }
 
+fn detect_project_root(explicit_root: Option<PathBuf>) -> PathBuf {
+    if let Some(root) = explicit_root {
+        if let Ok(cwd) = std::env::current_dir() {
+            if cwd.join("work/review.db").exists() {
+                return cwd;
+            }
+        }
+        return root;
+    }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    if cwd.join("output/final.mp4").exists() || cwd.join("work").exists() {
+        cwd
+    } else if let Some(parent) = cwd.parent() {
+        parent.to_path_buf()
+    } else {
+        cwd
+    }
+}
+
+fn maybe_run_mcp_mode() -> bool {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if !matches!(args.first().map(String::as_str), Some("mcp" | "--mcp")) {
+        return false;
+    }
+
+    let mut explicit_root: Option<PathBuf> = None;
+    let mut db_path: Option<PathBuf> = None;
+    let mut i = 1usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--root" => {
+                if let Some(val) = args.get(i + 1) {
+                    explicit_root = Some(PathBuf::from(val));
+                    i += 1;
+                }
+            }
+            "--db" => {
+                if let Some(val) = args.get(i + 1) {
+                    db_path = Some(PathBuf::from(val));
+                    i += 1;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    let project_root = detect_project_root(explicit_root);
+    let cfg = mcp::McpConfig {
+        project_root,
+        db_path,
+        ipc_socket: IPC_SOCKET_PATH.to_string(),
+    };
+    if let Err(err) = mcp::run_stdio_server(cfg) {
+        eprintln!("[bwh-review mcp] fatal: {err}");
+        std::process::exit(1);
+    }
+    true
+}
+
 fn main() {
+    if maybe_run_mcp_mode() {
+        return;
+    }
+
     let launch = parse_launch_args();
     let project_root = launch.project_root;
     let video_path = launch.video_path;
