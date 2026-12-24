@@ -231,11 +231,14 @@ struct ReviewApp {
     hud_playing: bool,
     hud_label: Option<String>,
 
-    // Timeline scrubbing & Shift+Drag range selection state
+    // Timeline scrubbing, Shift+Drag range selection & hover frame preview state
     scrubber_bounds: Rc<Cell<Bounds<Pixels>>>,
     is_scrubbing: bool,
     is_range_selecting: bool,
     range_anchor_sec: Option<f64>,
+    hover_time_sec: Option<f64>,
+    #[cfg(target_os = "macos")]
+    hover_frame: Option<CVPixelBuffer>,
 
     // UI state
     theme_mode: ThemeMode,
@@ -253,6 +256,7 @@ impl ReviewApp {
         initial_video: PathBuf,
         dev_mode: bool,
         seed_comment: Option<String>,
+        seed_hover_sec: Option<f64>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -336,6 +340,11 @@ impl ReviewApp {
         window.set_window_title(&format!("{title_prefix} — {}", first_tab.parent_and_filename()));
 
         let last_db_version = db.data_version();
+        if let Some(hs) = seed_hover_sec {
+            if let Some(p) = &first_tab.player {
+                p.request_preview(hs);
+            }
+        }
 
         Self {
             project_root,
@@ -353,6 +362,9 @@ impl ReviewApp {
             is_scrubbing: false,
             is_range_selecting: false,
             range_anchor_sec: None,
+            hover_time_sec: seed_hover_sec,
+            #[cfg(target_os = "macos")]
+            hover_frame: None,
             theme_mode: ThemeMode::Dark,
             sidebar_tab: SidebarTab::Feedback,
             cmd_held: false,
@@ -426,6 +438,11 @@ impl ReviewApp {
         self.tabs.push(new_tab);
         self.active_tab_idx = self.tabs.len() - 1;
         self.hud_until = None;
+        self.hover_time_sec = None;
+        #[cfg(target_os = "macos")]
+        {
+            self.hover_frame = None;
+        }
         self.videos = self.db.list_videos().unwrap_or_default();
         self.sidebar_tab = SidebarTab::Feedback;
         window.set_window_title(&format!(
@@ -448,6 +465,11 @@ impl ReviewApp {
         self.is_scrubbing = false;
         self.is_range_selecting = false;
         self.range_anchor_sec = None;
+        self.hover_time_sec = None;
+        #[cfg(target_os = "macos")]
+        {
+            self.hover_frame = None;
+        }
         window.set_window_title(&format!(
             "BWH Review — {}",
             self.active_tab().parent_and_filename()
@@ -468,6 +490,11 @@ impl ReviewApp {
             self.active_tab_idx -= 1;
         }
         self.hud_until = None;
+        self.hover_time_sec = None;
+        #[cfg(target_os = "macos")]
+        {
+            self.hover_frame = None;
+        }
         window.set_window_title(&format!(
             "BWH Review — {}",
             self.active_tab().parent_and_filename()
@@ -562,6 +589,22 @@ impl ReviewApp {
                         .unwrap_or(true);
                     if changed {
                         tab.current_frame = Some(frame);
+                        dirty = true;
+                    }
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if self.hover_time_sec.is_some() {
+            if let Some(player) = &self.tabs[self.active_tab_idx].player {
+                if let Some(pframe) = player.copy_preview_frame() {
+                    let changed = self
+                        .hover_frame
+                        .as_ref()
+                        .map(|prev| prev.as_concrete_TypeRef() != pframe.as_concrete_TypeRef())
+                        .unwrap_or(true);
+                    if changed {
+                        self.hover_frame = Some(pframe);
                         dirty = true;
                     }
                 }
@@ -978,7 +1021,9 @@ impl ReviewApp {
         match layout {
             "talking_head" => 0x3b82f6, // blue-500
             "pip" => 0x8b5cf6,          // violet-500
+            "pip_right" => 0xc084fc,    // purple-400
             "screen_only" => 0x10b981,  // emerald-500
+            "graphic_card" => 0x6366f1, // indigo-500
             "split" => 0xf59e0b,        // amber-500
             _ => 0x71717a,              // zinc-500
         }
@@ -1377,193 +1422,328 @@ impl ReviewApp {
         let playhead_color = t.foreground;
         let pin_open = t.warning;
         let pin_done = t.muted_foreground;
+        let hover_time = self.hover_time_sec;
+        let hover_entry = hover_time.and_then(|ht| resolve_entry_at(&tab.entries, ht));
+        let bar_w = f32::from(self.scrubber_bounds.get().size.width).max(320.0);
+        let card_w = 240.0f32;
+        let hover_card_left = hover_time.map(|ht| {
+            let frac = (ht / duration).clamp(0.0, 1.0) as f32;
+            let anchor_x = 10.0 + frac * (bar_w - 20.0).max(1.0);
+            (anchor_x - card_w * 0.5).clamp(0.0, (bar_w - card_w).max(0.0))
+        });
 
         div()
-            .id("timeline-scrubber")
+            .relative()
             .w_full()
-            .h(px(36.0))
-            .rounded_md()
-            .bg(t.card)
-            .border_1()
-            .border_color(if self.is_range_selecting || selected_range.is_some() {
-                t.warning
-            } else {
-                t.border
+            .when_some(hover_time.zip(hover_card_left), |el, (ht, left_px)| {
+                el.child(
+                    div()
+                        .absolute()
+                        .bottom(px(44.0))
+                        .left(px(left_px))
+                        .w(px(card_w))
+                        .p_1p5()
+                        .rounded_lg()
+                        .bg(t.card)
+                        .border_1()
+                        .border_color(t.border)
+                        .shadow_lg()
+                        .flex()
+                        .flex_col()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(126.0))
+                                .rounded_md()
+                                .overflow_hidden()
+                                .bg(rgb(0x000000))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child({
+                                    #[cfg(target_os = "macos")]
+                                    {
+                                        if let Some(frame) = self.hover_frame.clone() {
+                                            surface(frame)
+                                                .size_full()
+                                                .object_fit(ObjectFit::Contain)
+                                                .into_any_element()
+                                        } else {
+                                            div()
+                                                .text_size(px(11.0))
+                                                .text_color(t.muted_foreground)
+                                                .child(format_timecode(ht))
+                                                .into_any_element()
+                                        }
+                                    }
+                                    #[cfg(not(target_os = "macos"))]
+                                    {
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(t.muted_foreground)
+                                            .child(format_timecode(ht))
+                                            .into_any_element()
+                                    }
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .px_1()
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(t.foreground)
+                                        .child(format_timecode(ht)),
+                                )
+                                .when_some(hover_entry, |row, (entry, _)| {
+                                    let dot = Self::layout_color(&entry.layout);
+                                    let lay = if entry.layout.is_empty() {
+                                        entry.kind.clone()
+                                    } else {
+                                        entry.layout.clone()
+                                    };
+                                    row.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .text_size(px(10.0))
+                                            .text_color(t.muted_foreground)
+                                            .child(div().size(px(6.0)).rounded_full().bg(rgb(dot)))
+                                            .child(format!("{} · {}", entry.id, lay)),
+                                    )
+                                }),
+                        ),
+                )
             })
-            .cursor(CursorStyle::PointingHand)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-                    if ev.modifiers.shift {
-                        this.active_tab_mut().pause();
-                        if let Some(anchor) = this.time_at_mouse_x(ev.position.x) {
-                            this.is_range_selecting = true;
-                            this.is_scrubbing = false;
-                            this.range_anchor_sec = Some(anchor);
-                            let tab = this.active_tab_mut();
-                            tab.locked_start_sec = Some(anchor);
-                            tab.locked_end_sec = Some(anchor);
-                            this.seek_to(anchor, cx);
-                        }
-                    } else {
-                        this.is_scrubbing = true;
-                        this.is_range_selecting = false;
-                        this.range_anchor_sec = None;
-                        window.focus(&this.focus_handle);
-                        this.seek_from_mouse_x(ev.position.x, cx);
-                    }
-                }),
-            )
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                if this.is_range_selecting {
-                    if let (Some(anchor), Some(cur)) =
-                        (this.range_anchor_sec, this.time_at_mouse_x(ev.position.x))
-                    {
-                        let tab = this.active_tab_mut();
-                        tab.locked_start_sec = Some(anchor.min(cur));
-                        tab.locked_end_sec = Some(anchor.max(cur));
-                        this.seek_to(cur, cx);
-                    }
-                } else if this.is_scrubbing {
-                    this.seek_from_mouse_x(ev.position.x, cx);
-                }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, window, cx| {
-                    let was_scrubbing = this.is_scrubbing;
-                    this.is_scrubbing = false;
-                    if was_scrubbing {
-                        this.persist_active_position();
-                    }
-                    this.finish_range_selection(window, cx);
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, window, cx| {
-                    let was_scrubbing = this.is_scrubbing;
-                    this.is_scrubbing = false;
-                    if was_scrubbing {
-                        this.persist_active_position();
-                    }
-                    this.finish_range_selection(window, cx);
-                }),
-            )
             .child(
-                canvas(
-                    move |bounds, _window, _cx| {
-                        bounds_cell.set(bounds);
-                    },
-                    move |bounds, _, window, _cx| {
-                        let track_x = f32::from(bounds.origin.x) + 10.0;
-                        let track_w = (f32::from(bounds.size.width) - 20.0).max(1.0);
-                        let bar_y = f32::from(bounds.origin.y) + 14.0;
-                        let bar_h = 10.0;
-
-                        window.paint_quad(fill(
-                            Bounds::new(point(px(track_x), px(bar_y)), size(px(track_w), px(bar_h))),
-                            rail_color,
-                        ));
-
-                        for e in &entries {
-                            let x0 = track_x
-                                + ((e.output_start / duration) as f32).clamp(0.0, 1.0) * track_w;
-                            let x1 = track_x
-                                + ((e.output_end / duration) as f32).clamp(0.0, 1.0) * track_w;
-                            let w = (x1 - x0 - 0.8).max(1.0);
-                            window.paint_quad(fill(
-                                Bounds::new(point(px(x0), px(bar_y)), size(px(w), px(bar_h))),
-                                rgb(Self::layout_color(&e.layout)),
-                            ));
+                div()
+                    .id("timeline-scrubber")
+                    .w_full()
+                    .h(px(36.0))
+                    .rounded_md()
+                    .bg(t.card)
+                    .border_1()
+                    .border_color(if self.is_range_selecting || selected_range.is_some() {
+                        t.warning
+                    } else {
+                        t.border
+                    })
+                    .cursor(CursorStyle::PointingHand)
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        if !*hovered && !this.is_scrubbing && !this.is_range_selecting {
+                            if this.hover_time_sec.is_some() {
+                                this.hover_time_sec = None;
+                                cx.notify();
+                            }
                         }
-
-                        let play_frac = (current_time / duration).clamp(0.0, 1.0) as f32;
-                        let play_x = track_x + play_frac * track_w;
-                        if entries.is_empty() {
-                            window.paint_quad(fill(
-                                Bounds::new(
-                                    point(px(track_x), px(bar_y)),
-                                    size(px((play_x - track_x).max(0.0)), px(bar_h)),
-                                ),
-                                playhead_color,
-                            ));
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                            if let Some(ht) = this.time_at_mouse_x(ev.position.x) {
+                                this.hover_time_sec = Some(ht);
+                                if let Some(p) = &this.active_tab().player {
+                                    p.request_preview(ht);
+                                }
+                            }
+                            if ev.modifiers.shift {
+                                this.active_tab_mut().pause();
+                                if let Some(anchor) = this.time_at_mouse_x(ev.position.x) {
+                                    this.is_range_selecting = true;
+                                    this.is_scrubbing = false;
+                                    this.range_anchor_sec = Some(anchor);
+                                    let tab = this.active_tab_mut();
+                                    tab.locked_start_sec = Some(anchor);
+                                    tab.locked_end_sec = Some(anchor);
+                                    this.seek_to(anchor, cx);
+                                }
+                            } else {
+                                this.is_scrubbing = true;
+                                this.is_range_selecting = false;
+                                this.range_anchor_sec = None;
+                                window.focus(&this.focus_handle);
+                                this.seek_from_mouse_x(ev.position.x, cx);
+                            }
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                        if let Some(ht) = this.time_at_mouse_x(ev.position.x) {
+                            this.hover_time_sec = Some(ht);
+                            if let Some(p) = &this.active_tab().player {
+                                p.request_preview(ht);
+                            }
+                        }
+                        if this.is_range_selecting {
+                            if let (Some(anchor), Some(cur)) =
+                                (this.range_anchor_sec, this.time_at_mouse_x(ev.position.x))
+                            {
+                                let tab = this.active_tab_mut();
+                                tab.locked_start_sec = Some(anchor.min(cur));
+                                tab.locked_end_sec = Some(anchor.max(cur));
+                                this.seek_to(cur, cx);
+                            }
+                        } else if this.is_scrubbing {
+                            this.seek_from_mouse_x(ev.position.x, cx);
                         } else {
-                            window.paint_quad(fill(
-                                Bounds::new(
-                                    point(px(track_x), px(bar_y)),
-                                    size(px((play_x - track_x).max(0.0)), px(bar_h)),
-                                ),
-                                rgba(0xffffff30),
-                            ));
+                            cx.notify();
                         }
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseUpEvent, window, cx| {
+                            let was_scrubbing = this.is_scrubbing;
+                            this.is_scrubbing = false;
+                            if was_scrubbing {
+                                this.persist_active_position();
+                            }
+                            this.finish_range_selection(window, cx);
+                        }),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseUpEvent, window, cx| {
+                            let was_scrubbing = this.is_scrubbing;
+                            this.is_scrubbing = false;
+                            this.hover_time_sec = None;
+                            if was_scrubbing {
+                                this.persist_active_position();
+                            }
+                            this.finish_range_selection(window, cx);
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        canvas(
+                            move |bounds, _window, _cx| {
+                                bounds_cell.set(bounds);
+                            },
+                            move |bounds, _, window, _cx| {
+                                let track_x = f32::from(bounds.origin.x) + 10.0;
+                                let track_w = (f32::from(bounds.size.width) - 20.0).max(1.0);
+                                let bar_y = f32::from(bounds.origin.y) + 14.0;
+                                let bar_h = 10.0;
 
-                        if let Some((st, en)) = selected_range {
-                            let rx0 = track_x + ((st / duration) as f32).clamp(0.0, 1.0) * track_w;
-                            let rx1 = track_x + ((en / duration) as f32).clamp(0.0, 1.0) * track_w;
-                            let rw = (rx1 - rx0).max(2.0);
-                            let full_y = f32::from(bounds.origin.y) + 3.0;
-                            let full_h = f32::from(bounds.size.height) - 6.0;
-                            window.paint_quad(fill(
-                                Bounds::new(point(px(rx0), px(full_y)), size(px(rw), px(full_h))),
-                                rgba(0xf59e0b44),
-                            ));
-                            window.paint_quad(fill(
-                                Bounds::new(point(px(rx0), px(full_y)), size(px(2.0), px(full_h))),
-                                pin_open,
-                            ));
-                            window.paint_quad(fill(
-                                Bounds::new(
-                                    point(px((rx1 - 2.0).max(rx0)), px(full_y)),
-                                    size(px(2.0), px(full_h)),
-                                ),
-                                pin_open,
-                            ));
-                        }
+                                window.paint_quad(fill(
+                                    Bounds::new(point(px(track_x), px(bar_y)), size(px(track_w), px(bar_h))),
+                                    rail_color,
+                                ));
 
-                        for fb in &feedback {
-                            let fx = track_x
-                                + ((fb.timestamp_sec / duration) as f32).clamp(0.0, 1.0) * track_w;
-                            let pin_color = if fb.resolved { pin_done } else { pin_open };
-                            if let Some(en) = fb.end_sec {
-                                if en > fb.timestamp_sec + 0.05 {
-                                    let fx1 = track_x
-                                        + ((en / duration) as f32).clamp(0.0, 1.0) * track_w;
+                                for e in &entries {
+                                    let x0 = track_x
+                                        + ((e.output_start / duration) as f32).clamp(0.0, 1.0) * track_w;
+                                    let x1 = track_x
+                                        + ((e.output_end / duration) as f32).clamp(0.0, 1.0) * track_w;
+                                    let w = (x1 - x0 - 0.8).max(1.0);
+                                    window.paint_quad(fill(
+                                        Bounds::new(point(px(x0), px(bar_y)), size(px(w), px(bar_h))),
+                                        rgb(Self::layout_color(&e.layout)),
+                                    ));
+                                }
+
+                                let play_frac = (current_time / duration).clamp(0.0, 1.0) as f32;
+                                let play_x = track_x + play_frac * track_w;
+                                if entries.is_empty() {
                                     window.paint_quad(fill(
                                         Bounds::new(
-                                            point(px(fx), px(f32::from(bounds.origin.y) + 5.0)),
-                                            size(px((fx1 - fx).max(3.0)), px(4.0)),
+                                            point(px(track_x), px(bar_y)),
+                                            size(px((play_x - track_x).max(0.0)), px(bar_h)),
+                                        ),
+                                        playhead_color,
+                                    ));
+                                } else {
+                                    window.paint_quad(fill(
+                                        Bounds::new(
+                                            point(px(track_x), px(bar_y)),
+                                            size(px((play_x - track_x).max(0.0)), px(bar_h)),
+                                        ),
+                                        rgba(0xffffff30),
+                                    ));
+                                }
+
+                                if let Some((st, en)) = selected_range {
+                                    let rx0 = track_x + ((st / duration) as f32).clamp(0.0, 1.0) * track_w;
+                                    let rx1 = track_x + ((en / duration) as f32).clamp(0.0, 1.0) * track_w;
+                                    let rw = (rx1 - rx0).max(2.0);
+                                    let full_y = f32::from(bounds.origin.y) + 3.0;
+                                    let full_h = f32::from(bounds.size.height) - 6.0;
+                                    window.paint_quad(fill(
+                                        Bounds::new(point(px(rx0), px(full_y)), size(px(rw), px(full_h))),
+                                        rgba(0xf59e0b44),
+                                    ));
+                                    window.paint_quad(fill(
+                                        Bounds::new(point(px(rx0), px(full_y)), size(px(2.0), px(full_h))),
+                                        pin_open,
+                                    ));
+                                    window.paint_quad(fill(
+                                        Bounds::new(
+                                            point(px((rx1 - 2.0).max(rx0)), px(full_y)),
+                                            size(px(2.0), px(full_h)),
+                                        ),
+                                        pin_open,
+                                    ));
+                                }
+
+                                for fb in &feedback {
+                                    let fx = track_x
+                                        + ((fb.timestamp_sec / duration) as f32).clamp(0.0, 1.0) * track_w;
+                                    let pin_color = if fb.resolved { pin_done } else { pin_open };
+                                    if let Some(en) = fb.end_sec {
+                                        if en > fb.timestamp_sec + 0.05 {
+                                            let fx1 = track_x
+                                                + ((en / duration) as f32).clamp(0.0, 1.0) * track_w;
+                                            window.paint_quad(fill(
+                                                Bounds::new(
+                                                    point(px(fx), px(f32::from(bounds.origin.y) + 5.0)),
+                                                    size(px((fx1 - fx).max(3.0)), px(4.0)),
+                                                ),
+                                                pin_color,
+                                            ));
+                                        }
+                                    }
+                                    window.paint_quad(fill(
+                                        Bounds::new(
+                                            point(px(fx - 3.0), px(f32::from(bounds.origin.y) + 3.0)),
+                                            size(px(6.0), px(8.0)),
+                                        ),
+                                        pin_color,
+                                    ));
+                                    window.paint_quad(fill(
+                                        Bounds::new(
+                                            point(px(fx - 1.0), px(bar_y)),
+                                            size(px(2.0), px(bar_h + 6.0)),
                                         ),
                                         pin_color,
                                     ));
                                 }
-                            }
-                            window.paint_quad(fill(
-                                Bounds::new(
-                                    point(px(fx - 3.0), px(f32::from(bounds.origin.y) + 3.0)),
-                                    size(px(6.0), px(8.0)),
-                                ),
-                                pin_color,
-                            ));
-                            window.paint_quad(fill(
-                                Bounds::new(
-                                    point(px(fx - 1.0), px(bar_y)),
-                                    size(px(2.0), px(bar_h + 6.0)),
-                                ),
-                                pin_color,
-                            ));
-                        }
 
-                        window.paint_quad(fill(
-                            Bounds::new(
-                                point(px(play_x - 1.0), px(f32::from(bounds.origin.y) + 4.0)),
-                                size(px(2.5), px(f32::from(bounds.size.height) - 8.0)),
-                            ),
-                            playhead_color,
-                        ));
-                    },
-                )
-                .size_full(),
+                                if let Some(ht) = hover_time {
+                                    let hx = track_x + ((ht / duration) as f32).clamp(0.0, 1.0) * track_w;
+                                    window.paint_quad(fill(
+                                        Bounds::new(
+                                            point(px(hx - 0.75), px(f32::from(bounds.origin.y) + 4.0)),
+                                            size(px(1.5), px(f32::from(bounds.size.height) - 8.0)),
+                                        ),
+                                        rgba(0xffffff88),
+                                    ));
+                                }
+
+                                window.paint_quad(fill(
+                                    Bounds::new(
+                                        point(px(play_x - 1.0), px(f32::from(bounds.origin.y) + 4.0)),
+                                        size(px(2.5), px(f32::from(bounds.size.height) - 8.0)),
+                                    ),
+                                    playhead_color,
+                                ));
+                            },
+                        )
+                        .size_full(),
+                    ),
             )
     }
 
@@ -2442,6 +2622,7 @@ struct LaunchArgs {
     video_path: PathBuf,
     dev_mode: bool,
     seed_comment: Option<String>,
+    seed_hover_sec: Option<f64>,
 }
 
 fn parse_launch_args() -> LaunchArgs {
@@ -2456,6 +2637,7 @@ fn parse_launch_args() -> LaunchArgs {
 
     let mut dev_mode = false;
     let mut seed_comment: Option<String> = None;
+    let mut seed_hover_sec: Option<f64> = None;
     let mut positional_video: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -2464,6 +2646,11 @@ fn parse_launch_args() -> LaunchArgs {
             "--seed-comment" => {
                 if let Some(val) = args.next() {
                     seed_comment = Some(val);
+                }
+            }
+            "--seed-hover" => {
+                if let Some(val) = args.next() {
+                    seed_hover_sec = val.parse::<f64>().ok();
                 }
             }
             other if !other.starts_with("--") && positional_video.is_none() => {
@@ -2479,6 +2666,7 @@ fn parse_launch_args() -> LaunchArgs {
         video_path,
         dev_mode,
         seed_comment,
+        seed_hover_sec,
     }
 }
 
@@ -2552,6 +2740,7 @@ fn main() {
     let video_path = launch.video_path;
     let dev_mode = launch.dev_mode;
     let seed_comment = launch.seed_comment;
+    let seed_hover_sec = launch.seed_hover_sec;
 
     // In normal mode, if Studio Review is already running, open this video as a tab in the existing window and exit.
     // In --dev/--test mode, run completely isolated without touching the production socket or database.
@@ -2708,7 +2897,17 @@ fn main() {
                 ..Default::default()
             },
             move |window, cx| {
-                cx.new(|cx| ReviewApp::new(root_init, vid_init, dev_mode, seed_init, window, cx))
+                cx.new(|cx| {
+                    ReviewApp::new(
+                        root_init,
+                        vid_init,
+                        dev_mode,
+                        seed_init,
+                        seed_hover_sec,
+                        window,
+                        cx,
+                    )
+                })
             },
         ) {
             cx.global_mut::<MainWindowHolder>().0 = Some(handle);
@@ -2746,7 +2945,9 @@ fn main() {
                                 },
                                 move |window, cx| {
                                     cx.new(|cx| {
-                                        ReviewApp::new(root, new_video, dev_mode, None, window, cx)
+                                        ReviewApp::new(
+                                            root, new_video, dev_mode, None, None, window, cx,
+                                        )
                                     })
                                 },
                             ) {

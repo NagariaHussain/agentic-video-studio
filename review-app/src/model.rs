@@ -4,11 +4,19 @@ use std::path::Path;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct TimelineMap {
+    #[serde(alias = "video")]
     pub output_video: Option<String>,
     pub actual_duration: Option<f64>,
     pub expected_duration: Option<f64>,
     #[serde(default)]
     pub entries: Vec<TimelineEntry>,
+}
+
+fn null_as_zero<'de, D>(deserializer: D) -> Result<f64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<f64>::deserialize(deserializer)?.unwrap_or(0.0))
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -19,9 +27,9 @@ pub struct TimelineEntry {
     pub layout: String,
     #[serde(default = "default_speed")]
     pub speed: f64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_zero")]
     pub source_start: f64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_zero")]
     pub source_end: f64,
     pub output_start: f64,
     pub output_end: f64,
@@ -116,10 +124,17 @@ pub fn resolve_entry_at(entries: &[TimelineEntry], t: f64) -> Option<(&TimelineE
 }
 
 pub fn load_timeline_map_for(root: &Path, video_path: &Path) -> Option<TimelineMap> {
-    let mut candidates = vec![root.join("work/timeline_map.json")];
+    let mut candidates = Vec::new();
     if let Some(parent_name) = video_path.parent().and_then(|p| p.file_name()) {
-        candidates.push(root.join("work").join(parent_name).join("timeline_map.json"));
+        let dir = root.join("work").join(parent_name);
+        if let Some(stem) = video_path.file_stem().and_then(|s| s.to_str()) {
+            if let Some(suffix) = stem.strip_prefix("final_") {
+                candidates.push(dir.join(format!("timeline_map_{suffix}.json")));
+            }
+        }
+        candidates.push(dir.join("timeline_map.json"));
     }
+    candidates.push(root.join("work/timeline_map.json"));
     for cand in candidates {
         let Ok(data) = fs::read_to_string(&cand) else {
             continue;

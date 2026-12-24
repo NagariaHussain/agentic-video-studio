@@ -20,6 +20,8 @@ unsafe extern "C" {
     fn avp_duration(handle: *mut c_void) -> f64;
     fn avp_current_time(handle: *mut c_void) -> f64;
     fn avp_copy_current_frame(handle: *mut c_void) -> *mut c_void;
+    fn avp_request_preview(handle: *mut c_void, seconds: f64);
+    fn avp_copy_preview_frame(handle: *mut c_void) -> *mut c_void;
 }
 
 pub struct VideoPlayer {
@@ -142,6 +144,26 @@ impl VideoPlayer {
     pub fn copy_current_frame(&self) -> Option<CVPixelBuffer> {
         unsafe {
             let ptr = avp_copy_current_frame(self.handle);
+            if ptr.is_null() {
+                return None;
+            }
+            Some(CVPixelBuffer::wrap_under_create_rule(ptr as CVPixelBufferRef))
+        }
+    }
+
+    pub fn request_preview(&self, seconds: f64) {
+        #[cfg(target_os = "macos")]
+        unsafe {
+            avp_request_preview(self.handle, seconds);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = seconds;
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn copy_preview_frame(&self) -> Option<CVPixelBuffer> {
+        unsafe {
+            let ptr = avp_copy_preview_frame(self.handle);
             if ptr.is_null() {
                 return None;
             }
