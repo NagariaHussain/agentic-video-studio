@@ -12,4 +12,5 @@ output/*
 evals/*.mp4
 evals/*.otio
 evals/scarlet_bench_log.json
+review-app/target/
 .DS_Store

@@ -1,0 +1,218 @@
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::Path;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TimelineMap {
+    pub output_video: Option<String>,
+    pub actual_duration: Option<f64>,
+    pub expected_duration: Option<f64>,
+    #[serde(default)]
+    pub entries: Vec<TimelineEntry>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TimelineEntry {
+    pub id: String,
+    pub kind: String,
+    #[serde(default)]
+    pub layout: String,
+    #[serde(default = "default_speed")]
+    pub speed: f64,
+    #[serde(default)]
+    pub source_start: f64,
+    #[serde(default)]
+    pub source_end: f64,
+    pub output_start: f64,
+    pub output_end: f64,
+}
+
+fn default_speed() -> f64 {
+    1.0
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct OutputWord {
+    pub word: String,
+    pub start: f64,
+    pub end: f64,
+    #[serde(default)]
+    pub cut_id: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct TranscriptCue {
+    pub start: f64,
+    pub end: f64,
+    pub cut_id: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FeedbackItem {
+    #[serde(default)]
+    pub id: i64,
+    pub timestamp_sec: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_sec: Option<f64>,
+    pub tag: String,
+    pub text: String,
+    #[serde(default)]
+    pub cut_id: Option<String>,
+    #[serde(default)]
+    pub layout: Option<String>,
+    #[serde(default)]
+    pub source_sec: Option<f64>,
+    #[serde(default)]
+    pub resolved: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct FeedbackFile {
+    pub video: String,
+    pub items: Vec<FeedbackItem>,
+}
+
+pub const FEEDBACK_TAGS: &[&str] = &[
+    "Cut / Trim",
+    "Layout",
+    "Audio",
+    "Pacing",
+    "Keep More",
+    "Note",
+];
+
+pub fn format_timecode(sec: f64) -> String {
+    let sec = sec.max(0.0);
+    let total_tenths = (sec * 10.0).round() as u64;
+    let tenths = total_tenths % 10;
+    let total_secs = total_tenths / 10;
+    let mins = total_secs / 60;
+    let secs = total_secs % 60;
+    format!("{:02}:{:02}.{}", mins, secs, tenths)
+}
+
+pub fn format_mmss(sec: f64) -> String {
+    let sec = sec.max(0.0).floor() as u64;
+    format!("{:02}:{:02}", sec / 60, sec % 60)
+}
+
+pub fn is_same_file(a: &Path, b: &Path) -> bool {
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => a == b,
+    }
+}
+
+pub fn resolve_entry_at(entries: &[TimelineEntry], t: f64) -> Option<(&TimelineEntry, f64)> {
+    for e in entries {
+        if t >= e.output_start && t <= e.output_end + 0.05 {
+            let spd = if e.speed > 0.0 { e.speed } else { 1.0 };
+            let src = e.source_start + (t - e.output_start).max(0.0) * spd;
+            return Some((e, src));
+        }
+    }
+    entries.last().map(|e| (e, e.source_end))
+}
+
+pub fn load_timeline_map(root: &Path) -> Option<TimelineMap> {
+    let p = root.join("work/timeline_map.json");
+    let data = fs::read_to_string(p).ok()?;
+    serde_json::from_str(&data).ok()
+}
+
+pub fn load_transcript_cues(root: &Path) -> Vec<TranscriptCue> {
+    let p = root.join("work/words_output.json");
+    let Ok(data) = fs::read_to_string(p) else {
+        return Vec::new();
+    };
+    let Ok(words) = serde_json::from_str::<Vec<OutputWord>>(&data) else {
+        return Vec::new();
+    };
+
+    let mut cues = Vec::new();
+    let mut buf: Vec<&OutputWord> = Vec::new();
+
+    let flush = |buf: &mut Vec<&OutputWord>, cues: &mut Vec<TranscriptCue>| {
+        if buf.is_empty() {
+            return;
+        }
+        let start = buf.first().unwrap().start;
+        let end = buf.last().unwrap().end;
+        let cut_id = buf.first().unwrap().cut_id.clone();
+        let text = buf
+            .iter()
+            .map(|w| w.word.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        cues.push(TranscriptCue {
+            start,
+            end,
+            cut_id,
+            text,
+        });
+        buf.clear();
+    };
+
+    for w in &words {
+        if let Some(prev) = buf.last() {
+            let ended_sentence = prev.word.ends_with('.')
+                || prev.word.ends_with('?')
+                || prev.word.ends_with('!');
+            let long_gap = w.start - prev.end > 0.85;
+            if buf.len() >= 14 || ended_sentence || long_gap {
+                flush(&mut buf, &mut cues);
+            }
+        }
+        buf.push(w);
+    }
+    flush(&mut buf, &mut cues);
+    cues
+}
+
+pub fn build_agent_prompt(db_path: &Path, video_path: &Path, items: &[FeedbackItem]) -> String {
+    let open: Vec<&FeedbackItem> = items.iter().filter(|i| !i.resolved).collect();
+    if open.is_empty() {
+        return "No open review comments yet.".to_string();
+    }
+    let mut out = String::new();
+    out.push_str(&format!(
+        "Apply these timestamped review edits to `{}` (stored in SQLite `{}`):\n\n",
+        video_path.display(),
+        db_path.display()
+    ));
+    for (idx, item) in open.iter().enumerate() {
+        let range_str = match item.end_sec {
+            Some(en) if en > item.timestamp_sec + 0.05 => format!(
+                "{} - {}",
+                format_timecode(item.timestamp_sec),
+                format_timecode(en)
+            ),
+            _ => format_timecode(item.timestamp_sec),
+        };
+        let mut meta = Vec::new();
+        if let Some(cid) = &item.cut_id {
+            meta.push(cid.clone());
+        }
+        if let Some(lay) = &item.layout {
+            meta.push(lay.clone());
+        }
+        if let Some(src) = item.source_sec {
+            meta.push(format!("src {}", format_timecode(src)));
+        }
+        let meta_str = if meta.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", meta.join(", "))
+        };
+        out.push_str(&format!(
+            "{}. [{}]{} [{}] {}\n",
+            idx + 1,
+            range_str,
+            meta_str,
+            item.tag,
+            item.text
+        ));
+    }
+    out
+}

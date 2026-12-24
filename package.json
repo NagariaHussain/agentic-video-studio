@@ -16,7 +16,8 @@
     "pipeline:xml": "uv run python scripts/export_xml.py",
     "pipeline:verify": "uv run python scripts/verify_edit.py",
     "pipeline:thumbnails": "uv run python scripts/thumbnails.py",
-    "pipeline:run": "uv run python scripts/run_all.py"
+    "pipeline:run": "uv run python scripts/run_all.py",
+    "review": "cargo run --release --manifest-path review-app/Cargo.toml"
   },
   "dependencies": {
     "gsap": "^3.12.7",
