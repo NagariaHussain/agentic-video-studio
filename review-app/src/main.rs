@@ -2137,11 +2137,13 @@ fn main() {
             },
         ]);
 
-        let titlebar = Some(TitlebarOptions {
-            title: None,
-            appears_transparent: true,
-            traffic_light_position: Some(point(px(12.0), px(12.0))),
-        });
+        let make_titlebar = || {
+            Some(TitlebarOptions {
+                title: None,
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(12.0), px(12.0))),
+            })
+        };
 
         let bounds = Bounds::centered(None, size(px(1440.0), px(920.0)), cx);
         let root_init = project_root.clone();
@@ -2150,7 +2152,7 @@ fn main() {
         if let Ok(handle) = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: titlebar.clone(),
+                titlebar: make_titlebar(),
                 focus: true,
                 ..Default::default()
             },
@@ -2169,7 +2171,6 @@ fn main() {
                     .await;
                 while let Ok(new_video) = ipc_rx.try_recv() {
                     let root = root_ipc.clone();
-                    let tb = titlebar.clone();
                     let _ = cx.update(|cx| {
                         let handle = cx.try_global::<MainWindowHolder>().and_then(|h| h.0);
                         let delivered = handle
@@ -2186,7 +2187,7 @@ fn main() {
                             if let Ok(h) = cx.open_window(
                                 WindowOptions {
                                     window_bounds: Some(WindowBounds::Windowed(bounds)),
-                                    titlebar: tb,
+                                    titlebar: make_titlebar(),
                                     focus: true,
                                     ..Default::default()
                                 },
