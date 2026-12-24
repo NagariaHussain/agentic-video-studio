@@ -12,6 +12,7 @@ pub struct VideoRecord {
     pub path: PathBuf,
     pub filename: String,
     pub duration_sec: f64,
+    pub last_position_sec: f64,
     pub open_count: usize,
     pub total_count: usize,
 }
@@ -53,6 +54,7 @@ impl ReviewDb {
                 path TEXT NOT NULL UNIQUE,
                 filename TEXT NOT NULL,
                 duration_sec REAL NOT NULL DEFAULT 0.0,
+                last_position_sec REAL NOT NULL DEFAULT 0.0,
                 last_opened_at INTEGER NOT NULL
             );
 
@@ -74,6 +76,12 @@ impl ReviewDb {
                 ON feedback(video_id, timestamp_sec);
             ",
         )?;
+
+        // Safe incremental migration for existing DBs created before playhead persistence
+        let _ = conn.execute(
+            "ALTER TABLE videos ADD COLUMN last_position_sec REAL NOT NULL DEFAULT 0.0",
+            [],
+        );
 
         let db = Self { conn, db_path };
         db.migrate_legacy_json(project_root);
@@ -155,6 +163,25 @@ impl ReviewDb {
         }
     }
 
+    pub fn get_video_position(&self, video_id: i64) -> f64 {
+        self.conn
+            .query_row(
+                "SELECT last_position_sec FROM videos WHERE id = ?1",
+                params![video_id],
+                |r| r.get::<_, f64>(0),
+            )
+            .unwrap_or(0.0)
+            .max(0.0)
+    }
+
+    pub fn update_video_position(&self, video_id: i64, position_sec: f64) {
+        let rounded = (position_sec.max(0.0) * 100.0).round() / 100.0;
+        let _ = self.conn.execute(
+            "UPDATE videos SET last_position_sec = ?1 WHERE id = ?2",
+            params![rounded, video_id],
+        );
+    }
+
     pub fn list_videos(&self) -> SqlResult<Vec<VideoRecord>> {
         let mut stmt = self.conn.prepare(
             "SELECT
@@ -162,6 +189,7 @@ impl ReviewDb {
                 v.path,
                 v.filename,
                 v.duration_sec,
+                v.last_position_sec,
                 SUM(CASE WHEN f.id IS NOT NULL AND f.resolved = 0 THEN 1 ELSE 0 END) AS open_cnt,
                 COUNT(f.id) AS total_cnt
              FROM videos v
@@ -176,8 +204,9 @@ impl ReviewDb {
                 path: PathBuf::from(p),
                 filename: row.get(2)?,
                 duration_sec: row.get(3)?,
-                open_count: row.get::<_, i64>(4)?.max(0) as usize,
-                total_count: row.get::<_, i64>(5)?.max(0) as usize,
+                last_position_sec: row.get::<_, f64>(4).unwrap_or(0.0).max(0.0),
+                open_count: row.get::<_, i64>(5)?.max(0) as usize,
+                total_count: row.get::<_, i64>(6)?.max(0) as usize,
             })
         })?;
 

@@ -117,6 +117,9 @@ struct VideoTab {
     feedback: Vec<FeedbackItem>,
     locked_start_sec: Option<f64>,
     locked_end_sec: Option<f64>,
+    last_saved_pos: f64,
+    last_pos_save: Instant,
+    pending_restore_sec: Option<f64>,
 }
 
 impl VideoTab {
@@ -138,6 +141,21 @@ impl VideoTab {
         let transcript = load_transcript_cues_for(project_root, &canon);
         let video_id = db.upsert_video(&canon, duration).unwrap_or(1);
         let feedback = db.list_feedback(video_id).unwrap_or_default();
+        let saved_pos = db.get_video_position(video_id);
+        let restore_pos = if saved_pos > 0.1 {
+            if duration > 1.5 && saved_pos >= duration - 0.5 {
+                0.0
+            } else {
+                saved_pos
+            }
+        } else {
+            0.0
+        };
+        if restore_pos > 0.1 {
+            if let Some(p) = &player {
+                p.seek(restore_pos);
+            }
+        }
 
         Self {
             video_id,
@@ -145,7 +163,7 @@ impl VideoTab {
             player,
             #[cfg(target_os = "macos")]
             current_frame: None,
-            current_time: 0.0,
+            current_time: restore_pos,
             duration: duration.max(1.0),
             is_playing: false,
             entries,
@@ -153,6 +171,13 @@ impl VideoTab {
             feedback,
             locked_start_sec: None,
             locked_end_sec: None,
+            last_saved_pos: restore_pos,
+            last_pos_save: Instant::now(),
+            pending_restore_sec: if restore_pos > 0.1 {
+                Some(restore_pos)
+            } else {
+                None
+            },
         }
     }
 
@@ -251,7 +276,11 @@ impl ReviewApp {
         .detach();
 
         cx.observe_window_activation(window, |this, window, cx| {
-            let held = window.is_window_active() && window.modifiers().platform;
+            let active = window.is_window_active();
+            if !active {
+                this.persist_active_position();
+            }
+            let held = active && window.modifiers().platform;
             if this.cmd_held != held {
                 this.cmd_held = held;
                 cx.notify();
@@ -324,6 +353,31 @@ impl ReviewApp {
         }
     }
 
+    fn persist_tab_position(&mut self, idx: usize) {
+        if let Some(tab) = self.tabs.get_mut(idx) {
+            if tab.pending_restore_sec.is_some() {
+                return;
+            }
+            let pos = tab.current_time;
+            if (pos - tab.last_saved_pos).abs() > 0.05 {
+                self.db.update_video_position(tab.video_id, pos);
+                tab.last_saved_pos = pos;
+                tab.last_pos_save = Instant::now();
+            }
+        }
+    }
+
+    fn persist_active_position(&mut self) {
+        let idx = self.active_tab_idx;
+        self.persist_tab_position(idx);
+    }
+
+    fn persist_all_positions(&mut self) {
+        for idx in 0..self.tabs.len() {
+            self.persist_tab_position(idx);
+        }
+    }
+
     fn open_or_switch_tab(&mut self, raw_path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let canon = canonical_video_path(&raw_path);
         if let Some(existing_idx) = self.tabs.iter().position(|t| t.video_path == canon) {
@@ -333,8 +387,9 @@ impl ReviewApp {
             return;
         }
 
-        // Pause current tab so two audio tracks never collide
+        // Pause and persist current tab playhead so two audio tracks never collide
         self.active_tab_mut().pause();
+        self.persist_active_position();
         let new_tab = VideoTab::open(&self.project_root, &self.db, canon);
         self.tabs.push(new_tab);
         self.active_tab_idx = self.tabs.len() - 1;
@@ -355,6 +410,7 @@ impl ReviewApp {
             return;
         }
         self.active_tab_mut().pause();
+        self.persist_active_position();
         self.active_tab_idx = idx;
         self.hud_until = None;
         self.is_scrubbing = false;
@@ -372,6 +428,7 @@ impl ReviewApp {
             return;
         }
         self.tabs[idx].pause();
+        self.persist_tab_position(idx);
         self.tabs.remove(idx);
         if self.active_tab_idx >= self.tabs.len() {
             self.active_tab_idx = self.tabs.len() - 1;
@@ -420,24 +477,48 @@ impl ReviewApp {
         }
 
         let mut updated_dur: Option<(i64, f64)> = None;
+        let mut pos_to_save: Option<(i64, f64)> = None;
         {
             let tab = &mut self.tabs[self.active_tab_idx];
             if let Some(player) = &tab.player {
                 let playing = player.is_playing();
-                let t = player.current_time();
                 let d = player.duration();
                 if d > 0.1 && (d - tab.duration).abs() > 0.05 {
                     tab.duration = d;
                     updated_dur = Some((tab.video_id, d));
                     dirty = true;
                 }
+                // Once AVPlayerItem reports valid duration, accurately restore saved playhead
+                if d > 0.1 {
+                    if let Some(restore) = tab.pending_restore_sec.take() {
+                        let clamped = if restore >= d - 0.5 {
+                            0.0
+                        } else {
+                            restore.clamp(0.0, d)
+                        };
+                        player.seek(clamped);
+                        tab.current_time = clamped;
+                        tab.last_saved_pos = clamped;
+                        tab.last_pos_save = now;
+                        dirty = true;
+                    }
+                }
+                let t = player.current_time();
                 if playing != tab.is_playing {
                     tab.is_playing = playing;
                     dirty = true;
                 }
-                if (t - tab.current_time).abs() > 0.015 {
+                if tab.pending_restore_sec.is_none() && (t - tab.current_time).abs() > 0.015 {
                     tab.current_time = t;
                     dirty = true;
+                }
+                if tab.pending_restore_sec.is_none()
+                    && (tab.current_time - tab.last_saved_pos).abs() > 0.2
+                    && now.duration_since(tab.last_pos_save) >= Duration::from_secs(1)
+                {
+                    tab.last_saved_pos = tab.current_time;
+                    tab.last_pos_save = now;
+                    pos_to_save = Some((tab.video_id, tab.current_time));
                 }
 
                 #[cfg(target_os = "macos")]
@@ -456,6 +537,9 @@ impl ReviewApp {
         }
         if let Some((vid, d)) = updated_dur {
             self.db.update_video_duration(vid, d);
+        }
+        if let Some((vid, p)) = pos_to_save {
+            self.db.update_video_position(vid, p);
         }
 
         if dirty {
@@ -488,6 +572,7 @@ impl ReviewApp {
             if playing {
                 self.flash_hud(true, format!("Playing {active_speed:.2}x · {}", format_timecode(t)));
             } else {
+                self.persist_active_position();
                 self.flash_hud(false, format!("Paused · {}", format_timecode(t)));
             }
             cx.notify();
@@ -564,6 +649,7 @@ impl ReviewApp {
             player.set_rate(1.0);
         }
         self.active_tab_mut().is_playing = false;
+        self.persist_active_position();
         let t = self.active_tab().current_time;
         self.flash_hud(false, format!("Paused · {}", format_timecode(t)));
         cx.notify();
@@ -642,9 +728,13 @@ impl ReviewApp {
     fn seek_to(&mut self, target: f64, cx: &mut Context<Self>) {
         let tab = self.active_tab_mut();
         let clamped = target.clamp(0.0, tab.duration.max(0.0));
+        tab.pending_restore_sec = None;
         tab.current_time = clamped;
         if let Some(player) = &tab.player {
             player.seek(clamped);
+        }
+        if !self.is_scrubbing {
+            self.persist_active_position();
         }
         cx.notify();
     }
@@ -1295,14 +1385,22 @@ impl ReviewApp {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, window, cx| {
+                    let was_scrubbing = this.is_scrubbing;
                     this.is_scrubbing = false;
+                    if was_scrubbing {
+                        this.persist_active_position();
+                    }
                     this.finish_range_selection(window, cx);
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, window, cx| {
+                    let was_scrubbing = this.is_scrubbing;
                     this.is_scrubbing = false;
+                    if was_scrubbing {
+                        this.persist_active_position();
+                    }
                     this.finish_range_selection(window, cx);
                 }),
             )
@@ -2119,13 +2217,28 @@ impl ReviewApp {
                         div()
                             .text_size(px(11.0))
                             .text_color(t.muted_foreground)
-                            .child(format!(
-                                "{} · {}",
-                                format_mmss(vid.duration_sec),
-                                vid.path.display()
-                            )),
+                            .child(if vid.last_position_sec > 1.0 {
+                                format!(
+                                    "{} / {} · {}",
+                                    format_mmss(vid.last_position_sec),
+                                    format_mmss(vid.duration_sec),
+                                    vid.path.display()
+                                )
+                            } else {
+                                format!(
+                                    "{} · {}",
+                                    format_mmss(vid.duration_sec),
+                                    vid.path.display()
+                                )
+                            }),
                     )
             }))
+    }
+}
+
+impl Drop for ReviewApp {
+    fn drop(&mut self) {
+        self.persist_all_positions();
     }
 }
 
@@ -2191,7 +2304,10 @@ impl Render for ReviewApp {
             .on_action(cx.listener(|this, _: &SelectTab7, w, cx| this.switch_to_tab(6, w, cx)))
             .on_action(cx.listener(|this, _: &SelectTab8, w, cx| this.switch_to_tab(7, w, cx)))
             .on_action(cx.listener(|this, _: &SelectTab9, w, cx| this.switch_to_tab(8, w, cx)))
-            .on_action(|_: &QuitApp, _, cx| cx.quit())
+            .on_action(cx.listener(|this, _: &QuitApp, _, cx| {
+                this.persist_all_positions();
+                cx.quit();
+            }))
             .child(self.render_tab_bar(cx))
             .child(
                 div()
