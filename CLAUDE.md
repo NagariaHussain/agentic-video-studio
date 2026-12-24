@@ -8,6 +8,7 @@ Read the relevant skill before acting:
 - `.agents/skills/hyperframes-graphics/SKILL.md` — HyperFrames HTML/GSAP intros, explainers, and transparent alpha overlays.
 - `.agents/skills/elevenlabs-audio/SKILL.md` — ElevenLabs Scribe ASR, Audio Isolation, SFX generation, and −14 LUFS mastering.
 - `.agents/skills/thumbnail-studio/SKILL.md` — Sharp frame extraction, contact sheets, HTML compositing, and mobile safe-zone QA.
+- `.agents/skills/snatch-cam/SKILL.md` — Reading and editing Snatch Cam takes (`take.json`, `segments.json`, `activity.jsonl`, `pointer.csv`, and `get_activity` / `snatch activity`).
 - Plus global HyperFrames skills (`hyperframes`, `hyperframes-cli`, `hyperframes-registry`, `media-use`).
 
 ## Hard Engineering Guardrails
