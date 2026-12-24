@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en" data-resolution="landscape">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=__WIDTH__, height=__HEIGHT__" />
+    <link rel="stylesheet" href="./frappe-tokens.css" />
+    <script src="./gsap.min.js"></script>
+    <style>
+      * { margin: 0; padding: 0; box-sizing: border-box; }
+      html, body {
+        width: __WIDTH__px;
+        height: __HEIGHT__px;
+        overflow: hidden;
+        background: var(--surface-gray-1);
+        font-family: 'InterVar', 'Inter', system-ui, -apple-system, sans-serif;
+        font-optical-sizing: auto;
+        -webkit-font-smoothing: antialiased;
+      }
+      #root {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        padding: 96px 128px;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        background: var(--surface-gray-1);
+        color: var(--ink-gray-9);
+      }
+      .clip {
+        width: 100%;
+      }
+      .kicker {
+        display: inline-flex;
+        align-items: center;
+        align-self: flex-start;
+        padding: 8px 18px;
+        border-radius: var(--radius-4);
+        background: var(--surface-gray-3);
+        color: var(--ink-gray-7);
+        font-size: 21px;
+        font-weight: 600;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        margin-bottom: 22px;
+      }
+      h2 {
+        font-size: 72px;
+        font-weight: 700;
+        letter-spacing: -0.025em;
+        color: var(--ink-gray-9);
+        margin-bottom: 52px;
+      }
+      .steps {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 28px;
+      }
+      .step-card {
+        background: var(--surface-base);
+        border: 1.5px solid var(--outline-gray-2);
+        border-radius: var(--radius-7);
+        box-shadow: var(--shadow-md);
+        padding: 40px 36px;
+        display: flex;
+        flex-direction: column;
+        gap: 18px;
+      }
+      .step-badge {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 48px;
+        height: 48px;
+        border-radius: var(--radius-5);
+        font-size: 22px;
+        font-weight: 700;
+      }
+      .tone-0 { background: var(--surface-blue-2); color: var(--ink-blue-8); }
+      .tone-1 { background: var(--surface-green-2); color: var(--ink-green-8); }
+      .tone-2 { background: var(--surface-amber-2); color: var(--ink-amber-8); }
+      .step-title {
+        font-size: 32px;
+        font-weight: 600;
+        letter-spacing: -0.015em;
+        color: var(--ink-gray-9);
+      }
+      .step-desc {
+        font-size: 24px;
+        font-weight: 420;
+        line-height: 1.5;
+        color: var(--ink-gray-6);
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root" data-composition-id="main" data-start="0" data-duration="__DURATION__" data-width="__WIDTH__" data-height="__HEIGHT__">
+      <div class="clip" data-start="0" data-duration="__DURATION__">
+        <div id="kicker" class="kicker">HOW IT WORKS</div>
+        <h2 id="heading">Visual-Aware Pipeline</h2>
+        <div id="steps" class="steps"></div>
+      </div>
+    </div>
+    <script>
+      const cfg = __PROPS_JSON__;
+      const dur = Number(cfg.duration || 4.5);
+      const p = cfg.props || {};
+      const brand = cfg.brand || {};
+
+      if (brand.theme === "dark") {
+        document.documentElement.setAttribute("data-theme", "dark");
+      }
+      document.getElementById("kicker").textContent = p.kicker || "EXPLAINER";
+      document.getElementById("heading").textContent = p.heading || "Key Architecture";
+
+      const items = Array.isArray(p.items) && p.items.length
+        ? p.items
+        : [
+            { title: "Visual Silence Guard", desc: "Distinguishes static dead air from live silent typing & UI clicks." },
+            { title: "HyperFrames + Alpha", desc: "Deterministic GSAP intros, explainers, and transparent lower-thirds." },
+            { title: "Measured QC Gate", desc: "Boundary filmstrips, -14 LUFS loudness, and editable FCPXML." }
+          ];
+
+      const container = document.getElementById("steps");
+      container.style.gridTemplateColumns = `repeat(${Math.min(3, items.length)}, 1fr)`;
+      items.forEach((item, i) => {
+        const el = document.createElement("div");
+        el.className = "step-card";
+        el.innerHTML = `
+          <div class="step-badge tone-${i % 3}">0${i + 1}</div>
+          <div class="step-title">${item.title || ""}</div>
+          <div class="step-desc">${item.desc || ""}</div>
+        `;
+        container.appendChild(el);
+      });
+
+      const tl = gsap.timeline({ paused: true });
+      tl.fromTo("#kicker", { opacity: 0, y: 12 }, { opacity: 1, y: 0, duration: 0.35, ease: "power3.out" }, 0.08);
+      tl.fromTo("#heading", { opacity: 0, y: 22 }, { opacity: 1, y: 0, duration: 0.5, ease: "expo.out" }, 0.16);
+      tl.fromTo(".step-card", { opacity: 0, y: 32, scale: 0.97 }, { opacity: 1, y: 0, scale: 1, duration: 0.5, stagger: 0.14, ease: "power4.out" }, 0.38);
+
+      const exitAt = Math.max(1.8, dur - 0.42);
+      tl.to(".clip", { opacity: 0, y: -14, duration: 0.38, ease: "power2.in" }, exitAt);
+
+      window.__timelines = window.__timelines || {};
+      window.__timelines["main"] = tl;
+      tl.seek(0);
+    </script>
+  </body>
+</html>

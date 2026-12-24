@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en" data-resolution="landscape">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1280, height=720" />
+    <link rel="stylesheet" href="./frappe-tokens.css" />
+    <script src="./gsap.min.js"></script>
+    <style>
+      * { margin: 0; padding: 0; box-sizing: border-box; }
+      html, body {
+        width: 1280px;
+        height: 720px;
+        overflow: hidden;
+        background: var(--surface-gray-1);
+        font-family: 'InterVar', 'Inter', system-ui, -apple-system, sans-serif;
+        font-optical-sizing: auto;
+        -webkit-font-smoothing: antialiased;
+      }
+      #root {
+        position: relative;
+        width: 1280px;
+        height: 720px;
+        background: var(--surface-gray-1);
+        overflow: hidden;
+      }
+      .dot-bg {
+        position: absolute;
+        inset: 0;
+        background-image: radial-gradient(var(--outline-gray-3) 1.2px, transparent 1.2px);
+        background-size: 28px 28px;
+        opacity: 0.5;
+      }
+      .left-copy {
+        position: absolute;
+        left: 48px;
+        top: 44px;
+        width: 650px;
+        z-index: 3;
+      }
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        padding: 10px 20px;
+        border-radius: var(--radius-5);
+        background: var(--surface-gray-10);
+        color: var(--surface-base);
+        font-size: 22px;
+        font-weight: 700;
+        letter-spacing: 0.05em;
+        text-transform: uppercase;
+        margin-bottom: 18px;
+      }
+      .headline {
+        font-size: 80px;
+        font-weight: 800;
+        line-height: 0.98;
+        letter-spacing: -0.035em;
+        color: var(--ink-gray-9);
+      }
+      .subline {
+        display: inline-block;
+        margin-top: 16px;
+        padding: 8px 18px;
+        border-radius: var(--radius-4);
+        background: var(--surface-blue-2);
+        border: 1.5px solid var(--outline-blue-2);
+        font-size: 28px;
+        font-weight: 700;
+        color: var(--ink-blue-8);
+        letter-spacing: -0.01em;
+      }
+      .screen-backdrop {
+        position: absolute;
+        left: 44px;
+        top: 382px;
+        width: 615px;
+        height: 296px;
+        border-radius: var(--radius-7);
+        overflow: hidden;
+        background: var(--surface-base);
+        border: 2px solid var(--outline-gray-3);
+        box-shadow: var(--shadow-2xl);
+        transform: rotate(-1.6deg);
+      }
+      .screen-backdrop img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+      }
+      .face-card {
+        position: absolute;
+        right: 40px;
+        top: 48px;
+        width: 516px;
+        height: 552px;
+        border-radius: var(--radius-8);
+        overflow: hidden;
+        background: var(--surface-base);
+        border: 3px solid var(--outline-gray-3);
+        box-shadow: var(--shadow-2xl);
+      }
+      .face-card img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root" data-composition-id="main" data-start="0" data-duration="1" data-width="1280" data-height="720">
+      <div class="dot-bg"></div>
+      <div class="clip" data-start="0" data-duration="1">
+        <div class="left-copy">
+          <div id="badge" class="badge">FRAPPE WORKFLOW</div>
+          <div id="headline" class="headline">AI Video Studio</div>
+          <div id="subline" class="subline">Zero Dropped Frames</div>
+        </div>
+        <div id="screen-wrap" class="screen-backdrop">
+          <img id="screen-img" alt="Screen" />
+        </div>
+        <div class="face-card">
+          <img id="face-img" alt="Creator" />
+        </div>
+      </div>
+    </div>
+    <script>
+      const cfg = __PROPS_JSON__;
+      const p = cfg.props || {};
+      const brand = cfg.brand || {};
+
+      if (brand.theme === "dark") {
+        document.documentElement.setAttribute("data-theme", "dark");
+      }
+      document.getElementById("badge").textContent = p.badge || "2026 WORKFLOW";
+      document.getElementById("headline").textContent = p.headline || "AI Video Studio";
+      const subEl = document.getElementById("subline");
+      if (p.subline) {
+        subEl.textContent = p.subline;
+      } else {
+        subEl.style.display = "none";
+      }
+      document.getElementById("face-img").src = p.face_uri || "";
+      if (p.screen_uri) {
+        document.getElementById("screen-img").src = p.screen_uri;
+      } else {
+        document.getElementById("screen-wrap").style.display = "none";
+      }
+
+      const tl = gsap.timeline({ paused: true });
+      window.__timelines = window.__timelines || {};
+      window.__timelines["main"] = tl;
+      tl.seek(0);
+    </script>
+  </body>
+</html>

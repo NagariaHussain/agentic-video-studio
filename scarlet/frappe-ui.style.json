@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "name": "frappe-ui",
+  "description": "Frappe UI Espresso 2.0 design system: clean neutral surfaces (#FFFFFF / #F8F8F8), deep ink (#0F0F0F / #525252), 1px hairlines (#E2E2E2), Inter Variable typography, and restrained semantic accents (blue/green/amber).",
+  "instructions": "## Visual World & Palette (Frappe UI Espresso 2.0 — frappe/frappe-ui@00c1e153)\n- Light editorial default: canvas surface-gray-1 (#F8F8F8), elevated cards surface-base (#FFFFFF), muted pills surface-gray-2 (#F3F3F3), hairline borders outline-gray-2 (#E2E2E2), primary solid CTA/badges surface-gray-10 (#171717).\n- Dark mode option: canvas #171717, cards #1F1F1F, muted #292929, borders #383838, primary ink #F8F8F8, secondary ink #999999.\n- Text hierarchy (light): ink-gray-9 (#0F0F0F) headlines, ink-gray-6 (#525252) body, ink-gray-5 (#7C7C7C) metadata.\n- Semantic accents (used sparingly for badges/pills only — never neon glows): Blue (#E6F4FF bg / #077DDF ink / #0C8EF8 dot), Green (#E4FAEB bg / #127846 ink), Amber (#FFF4D3 bg / #AF5E0D ink).\n- Numbered radii: 8px (radius-4) small pills, 12px (radius-6) cards, 16px (radius-7) PiP & lower thirds, 20px (radius-8) hero surfaces.\n\n## Typography\n- Inter / Inter Variable: weight 700 for headlines (tight -0.03em tracking), 600 for titles/badges, 420–450 for crisp readable body copy.\n- Sentence case for headlines and body; uppercase only for compact pill labels.\n\n## Captions\n- Centered at y = 0.87, maxWidth = 0.76, Inter SemiBold (#FFFFFF) inside a crisp Frappe charcoal pill (#171717EB) with zero stroke outline.\n\n## Lower Thirds & Overlays\n- Clean Frappe white elevated card (#FFFFFF, 16px radius, 1.5px solid #E2E2E2, soft elevation shadow) with a vertical #171717 accent rail and subtle #E6F4FF / #077DDF category pill.\n- Keep camera footage visible and uncluttered; verify keepClear around speaker face, shoulders, and mic.\n\n## Screen Recordings & Camera Inset\n- Leave screen recordings ungraded so UI colors stay true.\n- Place talking-head camera inset in bottom-right with 16px rounded corners and a subtle 3px #E2E2E2 border; shift to top-right or full-screen screen_only whenever active code/UI sits in the bottom-right.",
+  "captionStyle": {
+    "fontFamily": "Inter",
+    "fontWeight": "semibold",
+    "fontSize": 0.046,
+    "color": "#FFFFFF",
+    "backgroundColor": "#171717EB",
+    "outlineWidth": 0,
+    "y": 0.87,
+    "align": "center",
+    "maxWidth": 0.76,
+    "uppercase": false
+  },
+  "transitions": [
+    {
+      "id": "tr_frappe_dissolve",
+      "name": "Subtle dissolve",
+      "type": "dissolve",
+      "duration": 0.3,
+      "direction": "left",
+      "usageRule": "Use sparingly between major chapters; keep normal dialogue and tutorial steps as straight cuts.",
+      "isDefault": true
+    }
+  ],
+  "graphics": [
+    {
+      "id": "gfx_frappe_intro",
+      "name": "Frappe Title Intro",
+      "kind": "intro",
+      "editableText": true,
+      "duration": 3.0,
+      "width": 1920,
+      "height": 1080,
+      "hasAlpha": false,
+      "usageRule": "Opening title card introducing the video topic with Frappe UI card surface and semantic blue tag pill.",
+      "html": "<!doctype html><html><head><meta charset='utf-8'><style>*{margin:0;padding:0;box-sizing:border-box}html,body{width:1920px;height:1080px;overflow:hidden;background:#F8F8F8;font-family:Inter,system-ui,sans-serif;display:flex;align-items:center;justify-content:center}.card{width:1420px;padding:88px 96px;border-radius:20px;background:#FFFFFF;border:1.5px solid #E2E2E2;box-shadow:0 24px 60px rgba(0,0,0,0.08)}.meta{display:flex;align-items:center;gap:16px;margin-bottom:34px}.mark{width:44px;height:44px;border-radius:10px;background:#171717;color:#FFFFFF;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:24px}.tag{display:inline-flex;align-items:center;gap:10px;padding:10px 20px;border-radius:9999px;font-size:21px;font-weight:600;color:#077DDF;background:#E6F4FF;border:1px solid #D1EAFF}.dot{width:9px;height:9px;border-radius:9999px;background:#0C8EF8}h1{font-size:90px;font-weight:700;line-height:1.08;letter-spacing:-0.03em;color:#0F0F0F;margin-bottom:22px}p{font-size:34px;font-weight:400;line-height:1.45;color:#525252}</style></head><body><div class='card'><div class='meta'><div class='mark'>F</div><div class='tag'><span class='dot'></span><span>TUTORIAL</span></div></div><h1>AI Screencast Editing</h1><p>Clean cuts, preserved screen demos, and Frappe UI visuals</p></div></body></html>"
+    },
+    {
+      "id": "gfx_frappe_explainer",
+      "name": "Frappe 3-Step Explainer",
+      "kind": "graphic",
+      "editableText": true,
+      "duration": 3.8,
+      "width": 1920,
+      "height": 1080,
+      "hasAlpha": false,
+      "usageRule": "Full-screen conceptual breakdown card with 3 numbered Frappe semantic step tiles (blue/green/amber).",
+      "html": "<!doctype html><html><head><meta charset='utf-8'><style>*{margin:0;padding:0;box-sizing:border-box}html,body{width:1920px;height:1080px;overflow:hidden;background:#F8F8F8;font-family:Inter,system-ui,sans-serif;padding:96px 128px;display:flex;flex-direction:column;justify-content:center}.kicker{display:inline-flex;align-self:flex-start;padding:8px 18px;border-radius:8px;background:#EDEDED;color:#383838;font-size:20px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;margin-bottom:20px}h2{font-size:70px;font-weight:700;letter-spacing:-0.025em;color:#0F0F0F;margin-bottom:48px}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:28px}.step{background:#FFFFFF;border:1.5px solid #E2E2E2;border-radius:16px;padding:38px 34px;box-shadow:0 8px 24px rgba(0,0,0,0.05)}.num{width:46px;height:46px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:21px;font-weight:700;margin-bottom:18px}.n1{background:#E6F4FF;color:#077DDF}.n2{background:#E4FAEB;color:#127846}.n3{background:#FFF4D3;color:#AF5E0D}.t{font-size:31px;font-weight:600;color:#0F0F0F;margin-bottom:12px}.d{font-size:23px;line-height:1.48;color:#525252}</style></head><body><div class='kicker'>HOW IT WORKS</div><h2>Why No Frames Get Skipped</h2><div class='grid'><div class='step'><div class='num n1'>01</div><div class='t'>Visual Silence Guard</div><div class='d'>Distinguishes static dead air from live silent typing and UI clicks.</div></div><div class='step'><div class='num n2'>02</div><div class='t'>Frappe UI Graphics</div><div class='d'>Clean intros, explainers, and transparent lower-thirds.</div></div><div class='step'><div class='num n3'>03</div><div class='t'>Measured QC Gate</div><div class='d'>Boundary checks, -14 LUFS loudness, and editable timeline export.</div></div></div></body></html>"
+    },
+    {
+      "id": "gfx_frappe_lower_third",
+      "name": "Frappe Lower Third",
+      "kind": "overlay",
+      "editableText": true,
+      "duration": 3.0,
+      "width": 1920,
+      "height": 1080,
+      "hasAlpha": true,
+      "placement": "top-left",
+      "usageRule": "Compact transparent lower-third / callout plaque anchored to a spoken concept or tool name.",
+      "html": "<!doctype html><html><head><meta charset='utf-8'><style>*{margin:0;padding:0;box-sizing:border-box}html,body{width:1920px;height:1080px;overflow:hidden;background:transparent;font-family:Inter,system-ui,sans-serif}.banner{position:absolute;left:56px;top:56px;display:flex;align-items:center;gap:20px;padding:20px 30px 20px 22px;border-radius:16px;background:#FFFFFF;border:1.5px solid #E2E2E2;box-shadow:0 16px 40px rgba(0,0,0,0.16)}.rail{width:8px;height:84px;border-radius:9999px;background:#171717}.lbl{display:inline-block;padding:4px 12px;border-radius:6px;background:#E6F4FF;color:#077DDF;font-size:15px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;margin-bottom:6px}.ttl{font-size:33px;font-weight:700;letter-spacing:-0.02em;color:#0F0F0F}.sub{font-size:21px;color:#525252;margin-top:2px}</style></head><body><div class='banner'><div class='rail'></div><div><div class='lbl'>CALLOUT</div><div class='ttl'>Frappe UI Tokens</div><div class='sub'>Clean editorial graphic overlay</div></div></div></body></html>"
+    }
+  ],
+  "sounds": [
+    {
+      "id": "sfx_frappe_slide",
+      "name": "Airy slide",
+      "source": "builtin",
+      "builtInId": "airy-slide",
+      "volumeDb": -16,
+      "duration": 0.38,
+      "usageRule": "Subtle transition cue when an intro or explainer card enters."
+    }
+  ],
+  "colorLook": {
+    "name": "Frappe Neutral Studio",
+    "notes": "Clean, neutral natural skin tones for talking-head camera; leave screen recordings completely ungraded.",
+    "adjustments": {
+      "exposure": 0.04,
+      "contrast": 1.03,
+      "saturation": 1.01,
+      "warmth": 0,
+      "tint": 0,
+      "shadows": 0.06,
+      "highlights": -0.08,
+      "blacks": 0,
+      "whites": 0,
+      "gamma": 1
+    }
+  }
+}

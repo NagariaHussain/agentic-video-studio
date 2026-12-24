@@ -1,0 +1,15 @@
+.env
+node_modules/
+.venv/
+__pycache__/
+*.pyc
+input/*
+!input/.gitkeep
+work/*
+!work/.gitkeep
+output/*
+!output/.gitkeep
+evals/*.mp4
+evals/*.otio
+evals/scarlet_bench_log.json
+.DS_Store

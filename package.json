@@ -1,0 +1,25 @@
+{
+  "name": "agentic-screencast-studio",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Agentic video editing POC for screencasts, talking-head tutorials, HyperFrames graphics, ElevenLabs audio, and thumbnails",
+  "scripts": {
+    "doctor": "HYPERFRAMES_CACHE_DIR=${HYPERFRAMES_CACHE_DIR:-/tmp/hf-cache-$(id -u)} hyperframes doctor",
+    "browser:ensure": "mkdir -p /tmp/hf-cache-$(id -u) && chmod 700 /tmp/hf-cache-$(id -u) && HYPERFRAMES_CACHE_DIR=/tmp/hf-cache-$(id -u) hyperframes browser ensure",
+    "skills:update": "HYPERFRAMES_CACHE_DIR=${HYPERFRAMES_CACHE_DIR:-/tmp/hf-cache-$(id -u)} hyperframes skills update",
+    "demo:footage": "uv run python scripts/make_demo_footage.py",
+    "pipeline:ingest": "uv run python scripts/ingest.py",
+    "pipeline:transcribe": "uv run python scripts/transcribe.py",
+    "pipeline:audio": "uv run python scripts/audio_enhance.py",
+    "pipeline:graphics": "uv run python scripts/render_graphics.py",
+    "pipeline:assemble": "uv run python scripts/assemble.py",
+    "pipeline:xml": "uv run python scripts/export_xml.py",
+    "pipeline:verify": "uv run python scripts/verify_edit.py",
+    "pipeline:thumbnails": "uv run python scripts/thumbnails.py",
+    "pipeline:run": "uv run python scripts/run_all.py"
+  },
+  "dependencies": {
+    "gsap": "^3.12.7",
+    "hyperframes": "^0.10.30"
+  }
+}

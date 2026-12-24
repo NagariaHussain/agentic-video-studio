@@ -1,0 +1,79 @@
+{
+  "side_by_side_png": "/home/hussain-agents/.t3/scratch/2026-12-10-so-your-job-is-to-a1e23cb6/evals/side_by_side.png",
+  "a": {
+    "label": "Our POC (HyperFrames + ElevenLabs + Frappe UI)",
+    "path": "/home/hussain-agents/.t3/scratch/2026-12-10-so-your-job-is-to-a1e23cb6/output/final.mp4",
+    "duration_sec": 18.87,
+    "raw_duration_sec": 16.0,
+    "resolution": "1920x1080@30.0fps",
+    "file_size_mb": 0.93,
+    "loudness": {
+      "integrated_lufs": -13.9,
+      "target_lufs": -14.0,
+      "lufs_error": 0.1,
+      "true_peak_dbfs": -5.1,
+      "lra_lu": 8.4,
+      "broadcast_pass": true
+    },
+    "silent_action_preservation": {
+      "total": 1,
+      "preserved": 1,
+      "details": [
+        {
+          "id": "silence_02",
+          "preserved": true,
+          "best_mae": 1.28,
+          "matched_at_sec": 10.0
+        }
+      ]
+    },
+    "static_dead_air_sec": 0.0,
+    "visual_cadence": {
+      "scene_changes": 3,
+      "changes_per_min": 9.5,
+      "avg_sec_per_beat": 4.72,
+      "timestamps": [
+        3.0,
+        11.767,
+        15.567
+      ]
+    },
+    "objective_score": 100.0
+  },
+  "b": {
+    "label": "Scarlet v0.1.1397 (Headless Engine + Frappe Style)",
+    "path": "/home/hussain-agents/.t3/scratch/2026-12-10-so-your-job-is-to-a1e23cb6/evals/scarlet_final.mp4",
+    "duration_sec": 12.07,
+    "raw_duration_sec": 16.0,
+    "resolution": "1920x1080@30.0fps",
+    "file_size_mb": 0.42,
+    "loudness": {
+      "integrated_lufs": -7.8,
+      "target_lufs": -14.0,
+      "lufs_error": 6.2,
+      "true_peak_dbfs": -1.6,
+      "lra_lu": 5.3,
+      "broadcast_pass": false
+    },
+    "silent_action_preservation": {
+      "total": 1,
+      "preserved": 1,
+      "details": [
+        {
+          "id": "silence_02",
+          "preserved": true,
+          "best_mae": 0.07,
+          "matched_at_sec": 7.5
+        }
+      ]
+    },
+    "static_dead_air_sec": 0.0,
+    "visual_cadence": {
+      "scene_changes": 0,
+      "changes_per_min": 0.0,
+      "avg_sec_per_beat": 12.07,
+      "timestamps": []
+    },
+    "objective_score": 80.0
+  }
+}
