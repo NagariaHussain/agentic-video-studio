@@ -12,3 +12,6 @@ Quick command sequence once raw footage is in `input/`:
 7. `uv run python scripts/export_xml.py` (FCPXML 1.13 + Premiere xmeml v5)
 8. `uv run python scripts/verify_edit.py` (duration, `ebur128`, silent-action guard, cut-boundary filmstrip+waveform PNGs)
 9. `uv run python scripts/thumbnails.py` (sharp candidate sheet + 1280×720 thumbnail + 200px mobile safe-zone QA)
+
+## Composition & Framing Notes
+- **PiP Eyeline / Lead Room:** Always check which direction the speaker looks toward their screen in the camera track and place the PiP card on the side so their gaze leads **inward toward the UI**, never off the outer edge of the frame (e.g., if the speaker looks right toward their monitor, place the PiP on the **bottom-left**). See `.agents/skills/editing-storytelling/SKILL.md` for additional editing craft rules.
