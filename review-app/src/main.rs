@@ -2063,17 +2063,18 @@ fn main() {
     Application::new().run(move |cx: &mut App| {
         cx.set_global(MainWindowHolder(None));
         bind_text_input_keys(cx);
+        let ws = Some("ReviewWorkspace && !TextInput");
         cx.bind_keys([
-            KeyBinding::new("space", TogglePlay, Some("ReviewWorkspace")),
-            KeyBinding::new("left", SeekBack2, Some("ReviewWorkspace")),
-            KeyBinding::new("right", SeekForward2, Some("ReviewWorkspace")),
-            KeyBinding::new("shift-left", SeekBack10, Some("ReviewWorkspace")),
-            KeyBinding::new("shift-right", SeekForward10, Some("ReviewWorkspace")),
-            KeyBinding::new("j", SeekBack5, Some("ReviewWorkspace")),
-            KeyBinding::new("k", PausePlayback, Some("ReviewWorkspace")),
-            KeyBinding::new("l", SeekForward5, Some("ReviewWorkspace")),
-            KeyBinding::new("c", StartComment, Some("ReviewWorkspace")),
-            KeyBinding::new("m", StartComment, Some("ReviewWorkspace")),
+            KeyBinding::new("space", TogglePlay, ws),
+            KeyBinding::new("left", SeekBack2, ws),
+            KeyBinding::new("right", SeekForward2, ws),
+            KeyBinding::new("shift-left", SeekBack10, ws),
+            KeyBinding::new("shift-right", SeekForward10, ws),
+            KeyBinding::new("j", SeekBack5, ws),
+            KeyBinding::new("k", PausePlayback, ws),
+            KeyBinding::new("l", SeekForward5, ws),
+            KeyBinding::new("c", StartComment, ws),
+            KeyBinding::new("m", StartComment, ws),
             KeyBinding::new("cmd-o", OpenVideoTab, None),
             KeyBinding::new("cmd-t", OpenVideoTab, None),
             KeyBinding::new("cmd-w", CloseActiveTab, None),
