@@ -258,7 +258,7 @@ impl ReviewApp {
 
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle);
-        window.set_window_title(&format!("Studio Review — {}", first_tab.parent_and_filename()));
+        window.set_window_title(&format!("BWH Review — {}", first_tab.parent_and_filename()));
 
         Self {
             project_root,
@@ -321,7 +321,7 @@ impl ReviewApp {
         self.videos = self.db.list_videos().unwrap_or_default();
         self.sidebar_tab = SidebarTab::Feedback;
         window.set_window_title(&format!(
-            "Studio Review — {}",
+            "BWH Review — {}",
             self.active_tab().parent_and_filename()
         ));
         window.activate_window();
@@ -340,7 +340,7 @@ impl ReviewApp {
         self.is_range_selecting = false;
         self.range_anchor_sec = None;
         window.set_window_title(&format!(
-            "Studio Review — {}",
+            "BWH Review — {}",
             self.active_tab().parent_and_filename()
         ));
         cx.notify();
@@ -359,7 +359,7 @@ impl ReviewApp {
         }
         self.hud_until = None;
         window.set_window_title(&format!(
-            "Studio Review — {}",
+            "BWH Review — {}",
             self.active_tab().parent_and_filename()
         ));
         cx.notify();
@@ -672,14 +672,27 @@ impl ReviewApp {
                     .bg(t.muted)
                     .border_b_1()
                     .border_color(t.border)
-                    // Traffic-light pocket on the left (macOS native close/min/zoom sit here)
+                    // Traffic-light pocket + crisp BWH brand badge
                     .child(
                         div()
-                            .w(px(78.0))
+                            .flex()
+                            .items_center()
                             .h_full()
+                            .pl(px(76.0))
+                            .pr_2p5()
                             .border_r_1()
                             .border_color(t.border)
-                            .window_control_area(WindowControlArea::Drag),
+                            .window_control_area(WindowControlArea::Drag)
+                            .child(
+                                div()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded_sm()
+                                    .bg(t.primary)
+                                    .text_color(t.primary_foreground)
+                                    .text_size(px(10.0))
+                                    .child("BWH"),
+                            ),
                     )
                     // Flush Snatch-style full-height tabs with 2px top blue accent line on active tab
                     .children((0..tab_count).map(|idx| {
@@ -2084,11 +2097,11 @@ fn main() {
         // Native macOS Menu Bar (Snatch Cam style)
         cx.set_menus(vec![
             Menu {
-                name: "Studio Review".into(),
+                name: "BWH Review".into(),
                 items: vec![
                     MenuItem::os_submenu("Services", SystemMenuType::Services),
                     MenuItem::separator(),
-                    MenuItem::action("Quit Studio Review", QuitApp),
+                    MenuItem::action("Quit BWH Review", QuitApp),
                 ],
             },
             Menu {
