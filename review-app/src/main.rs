@@ -19,10 +19,10 @@ use core_foundation::base::TCFType;
 use core_video::pixel_buffer::CVPixelBuffer;
 use gpui::{
     App, Application, Bounds, ClipboardItem, Context, CursorStyle, Entity, FocusHandle, Focusable,
-    Global, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
-    PathBuilder, PathPromptOptions, Pixels, SharedString, TitlebarOptions, Window, WindowBounds,
-    WindowHandle, WindowOptions, actions, canvas, div, fill, point, prelude::*, px, rgb, rgba,
-    size, surface,
+    Global, KeyBinding, Menu, MenuItem, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ObjectFit, PathBuilder, PathPromptOptions, Pixels, SharedString, SystemMenuType,
+    TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowHandle, WindowOptions, actions,
+    canvas, div, fill, point, prelude::*, px, rgb, rgba, size, surface,
 };
 
 use db::{ReviewDb, VideoRecord};
@@ -31,7 +31,7 @@ use model::{
     format_timecode, load_timeline_map_for, load_transcript_cues_for, resolve_entry_at,
 };
 use player::VideoPlayer;
-use text_input::{TextInput, TextInputEvent, bind_text_input_keys};
+use text_input::{Copy, Cut, Paste, SelectAll, TextInput, TextInputEvent, bind_text_input_keys};
 use theme::{ShadcnTheme, ThemeMode};
 
 actions!(
@@ -48,6 +48,8 @@ actions!(
         StartComment,
         OpenVideoTab,
         CloseActiveTab,
+        CopyAgentPrompt,
+        ToggleThemeAction,
         SelectTab1,
         SelectTab2,
         SelectTab3,
@@ -660,201 +662,141 @@ impl ReviewApp {
             .bg(t.background)
             .border_b_1()
             .border_color(t.border)
-            // Row 1: Snatch-style Video Tabs Bar
+            // Unified transparent macOS titlebar + Snatch-style flush top tabs
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .h(px(42.0))
-                    .px_3()
+                    .h(px(38.0))
+                    .w_full()
                     .bg(t.muted)
                     .border_b_1()
                     .border_color(t.border)
+                    // Traffic-light pocket on the left (macOS native close/min/zoom sit here)
                     .child(
                         div()
+                            .w(px(78.0))
+                            .h_full()
+                            .border_r_1()
+                            .border_color(t.border)
+                            .window_control_area(WindowControlArea::Drag),
+                    )
+                    // Flush Snatch-style full-height tabs with 2px top blue accent line on active tab
+                    .children((0..tab_count).map(|idx| {
+                        let is_active = idx == self.active_tab_idx;
+                        let label = self.tab_label(idx);
+                        let open_notes = self.tabs[idx]
+                            .feedback
+                            .iter()
+                            .filter(|f| !f.resolved)
+                            .count();
+                        let can_close = tab_count > 1;
+                        div()
+                            .id(("video-tab", idx))
+                            .relative()
                             .flex()
                             .items_center()
-                            .gap_1p5()
-                            .child(
-                                // Brand mark
-                                div()
-                                    .size(px(22.0))
-                                    .mr_1()
-                                    .rounded_md()
-                                    .bg(t.primary)
-                                    .text_color(t.primary_foreground)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_size(px(11.0))
-                                    .child("S"),
-                            )
-                            .children((0..tab_count).map(|idx| {
-                                let is_active = idx == self.active_tab_idx;
-                                let label = self.tab_label(idx);
-                                let open_notes = self.tabs[idx]
-                                    .feedback
-                                    .iter()
-                                    .filter(|f| !f.resolved)
-                                    .count();
-                                let can_close = tab_count > 1;
-                                div()
-                                    .id(("video-tab", idx))
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .h(px(30.0))
-                                    .px_2p5()
-                                    .rounded_md()
-                                    .cursor(CursorStyle::PointingHand)
-                                    .bg(if is_active { t.background } else { t.muted })
-                                    .hover(|s| {
-                                        s.bg(if is_active {
-                                            t.background
-                                        } else {
-                                            t.secondary_hover
-                                        })
-                                    })
-                                    .border_1()
-                                    .border_color(if is_active { t.border } else { t.muted })
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.switch_to_tab(idx, window, cx);
-                                    }))
-                                    .child(
-                                        div()
-                                            .text_size(px(10.0))
-                                            .text_color(t.muted_foreground)
-                                            .child(format!("⌘{}", idx + 1)),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .text_color(if is_active {
-                                                t.foreground
-                                            } else {
-                                                t.muted_foreground
-                                            })
-                                            .child(label),
-                                    )
-                                    .when(open_notes > 0, |el| {
-                                        el.child(
-                                            div()
-                                                .px_1p5()
-                                                .rounded_full()
-                                                .bg(t.secondary)
-                                                .text_size(px(10.0))
-                                                .text_color(t.foreground)
-                                                .child(format!("{open_notes}")),
-                                        )
-                                    })
-                                    .when(can_close, |el| {
-                                        el.child(
-                                            div()
-                                                .id(("close-tab", idx))
-                                                .px_1()
-                                                .rounded_sm()
-                                                .text_size(px(12.0))
-                                                .text_color(t.muted_foreground)
-                                                .hover(|s| s.bg(t.secondary))
-                                                .on_click(cx.listener(
-                                                    move |this, _, window, cx| {
-                                                        this.close_tab(idx, window, cx);
-                                                    },
-                                                ))
-                                                .child("×"),
-                                        )
-                                    })
+                            .gap_2()
+                            .h_full()
+                            .px_3p5()
+                            .cursor(CursorStyle::PointingHand)
+                            .bg(if is_active { t.background } else { t.muted })
+                            .hover(|s| {
+                                s.bg(if is_active {
+                                    t.background
+                                } else {
+                                    t.card_hover
+                                })
+                            })
+                            .border_r_1()
+                            .border_color(t.border)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.switch_to_tab(idx, window, cx);
                             }))
+                            // 2px bright blue top accent line on active tab (Snatch Cam style)
+                            .when(is_active, |el| {
+                                el.child(
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .left_0()
+                                        .right_0()
+                                        .h(px(2.0))
+                                        .bg(rgb(0x5b9dff)),
+                                )
+                            })
                             .child(
-                                // "+" New Tab button (Cmd+T)
                                 div()
-                                    .id("new-tab-btn")
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .h(px(28.0))
-                                    .px_2p5()
-                                    .rounded_md()
-                                    .cursor(CursorStyle::PointingHand)
-                                    .bg(t.background)
-                                    .hover(|s| s.bg(t.accent))
-                                    .border_1()
-                                    .border_color(t.border)
                                     .text_size(px(12.0))
-                                    .text_color(t.muted_foreground)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_video_dialog(window, cx);
-                                    }))
-                                    .child("+ Open"),
-                            ),
+                                    .text_color(if is_active {
+                                        t.foreground
+                                    } else {
+                                        t.muted_foreground
+                                    })
+                                    .child(label),
+                            )
+                            .when(open_notes > 0, |el| {
+                                el.child(
+                                    div()
+                                        .px_1p5()
+                                        .rounded_full()
+                                        .bg(t.secondary)
+                                        .text_size(px(10.0))
+                                        .text_color(t.foreground)
+                                        .child(format!("{open_notes}")),
+                                )
+                            })
+                            .when(can_close, |el| {
+                                el.child(
+                                    div()
+                                        .id(("close-tab", idx))
+                                        .px_1()
+                                        .rounded_sm()
+                                        .text_size(px(12.0))
+                                        .text_color(t.muted_foreground)
+                                        .hover(|s| s.bg(t.secondary))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.close_tab(idx, window, cx);
+                                        }))
+                                        .child("×"),
+                                )
+                            })
+                    }))
+                    // Flush "+" button right next to the tabs (Snatch Cam style)
+                    .child(
+                        div()
+                            .id("new-tab-btn")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(36.0))
+                            .h_full()
+                            .cursor(CursorStyle::PointingHand)
+                            .bg(t.muted)
+                            .hover(|s| s.bg(t.card_hover))
+                            .border_r_1()
+                            .border_color(t.border)
+                            .text_size(px(15.0))
+                            .text_color(t.muted_foreground)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_video_dialog(window, cx);
+                            }))
+                            .child("+"),
                     )
+                    // Draggable empty titlebar spacer
+                    .child(
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .window_control_area(WindowControlArea::Drag),
+                    )
+                    // Right-aligned compact status + Theme + Copy Prompt inside the unified top bar
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(
-                                div()
-                                    .id("theme-toggle-btn")
-                                    .px_2p5()
-                                    .py_1()
-                                    .rounded_md()
-                                    .cursor(CursorStyle::PointingHand)
-                                    .bg(t.background)
-                                    .hover(|s| s.bg(t.accent))
-                                    .border_1()
-                                    .border_color(t.border)
-                                    .text_size(px(12.0))
-                                    .text_color(t.muted_foreground)
-                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx)))
-                                    .child(match self.theme_mode {
-                                        ThemeMode::Dark => "Light",
-                                        ThemeMode::Light => "Dark",
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .id("copy-prompt-btn")
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_md()
-                                    .cursor(CursorStyle::PointingHand)
-                                    .bg(if copied { t.success } else { t.primary })
-                                    .hover(|s| {
-                                        s.bg(if copied { t.success } else { t.primary_hover })
-                                    })
-                                    .text_size(px(12.0))
-                                    .text_color(if copied {
-                                        rgb(0xffffff)
-                                    } else {
-                                        t.primary_foreground
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.copy_agent_prompt(cx)
-                                    }))
-                                    .child(if copied {
-                                        SharedString::from("Copied Prompt")
-                                    } else {
-                                        SharedString::from(format!("Copy Prompt ({open_count})"))
-                                    }),
-                            ),
-                    ),
-            )
-            // Row 2: Compact active-video metadata strip (path + live timecode + cut/layout pill)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .h(px(36.0))
-                    .px_4()
-                    .bg(t.background)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2p5()
+                            .pr_3()
                             .child(
                                 div()
                                     .px_2()
@@ -862,7 +804,7 @@ impl ReviewApp {
                                     .rounded_md()
                                     .bg(t.secondary)
                                     .text_color(t.secondary_foreground)
-                                    .text_size(px(12.0))
+                                    .text_size(px(11.0))
                                     .child(format!(
                                         "{} / {}",
                                         format_timecode(active_tab.current_time),
@@ -884,7 +826,7 @@ impl ReviewApp {
                                         .border_color(t.border)
                                         .text_size(px(11.0))
                                         .text_color(t.muted_foreground)
-                                        .child(div().size(px(7.0)).rounded_full().bg(rgb(dot)))
+                                        .child(div().size(px(6.0)).rounded_full().bg(rgb(dot)))
                                         .child(format!(
                                             "{} · {} · src {}",
                                             entry.id,
@@ -896,13 +838,52 @@ impl ReviewApp {
                                             format_mmss(src_t)
                                         )),
                                 )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(t.muted_foreground)
-                            .child(active_tab.video_path.display().to_string()),
+                            })
+                            .child(
+                                div()
+                                    .id("theme-toggle-btn")
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_md()
+                                    .cursor(CursorStyle::PointingHand)
+                                    .bg(t.background)
+                                    .hover(|s| s.bg(t.accent))
+                                    .border_1()
+                                    .border_color(t.border)
+                                    .text_size(px(11.0))
+                                    .text_color(t.muted_foreground)
+                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx)))
+                                    .child(match self.theme_mode {
+                                        ThemeMode::Dark => "Light",
+                                        ThemeMode::Light => "Dark",
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id("copy-prompt-btn")
+                                    .px_2p5()
+                                    .py_0p5()
+                                    .rounded_md()
+                                    .cursor(CursorStyle::PointingHand)
+                                    .bg(if copied { t.success } else { t.primary })
+                                    .hover(|s| {
+                                        s.bg(if copied { t.success } else { t.primary_hover })
+                                    })
+                                    .text_size(px(11.0))
+                                    .text_color(if copied {
+                                        rgb(0xffffff)
+                                    } else {
+                                        t.primary_foreground
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.copy_agent_prompt(cx)
+                                    }))
+                                    .child(if copied {
+                                        SharedString::from("Copied")
+                                    } else {
+                                        SharedString::from(format!("Copy Prompt ({open_count})"))
+                                    }),
+                            ),
                     ),
             )
     }
@@ -1935,6 +1916,12 @@ impl Render for ReviewApp {
                 let idx = this.active_tab_idx;
                 this.close_tab(idx, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &CopyAgentPrompt, _, cx| {
+                this.copy_agent_prompt(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleThemeAction, _, cx| {
+                this.toggle_theme(cx);
+            }))
             .on_action(cx.listener(|this, _: &SelectTab1, w, cx| this.switch_to_tab(0, w, cx)))
             .on_action(cx.listener(|this, _: &SelectTab2, w, cx| this.switch_to_tab(1, w, cx)))
             .on_action(cx.listener(|this, _: &SelectTab3, w, cx| this.switch_to_tab(2, w, cx)))
@@ -2062,6 +2049,7 @@ fn main() {
 
     Application::new().run(move |cx: &mut App| {
         cx.set_global(MainWindowHolder(None));
+        cx.on_action(|_: &QuitApp, cx: &mut App| cx.quit());
         bind_text_input_keys(cx);
         let ws = Some("ReviewWorkspace && !TextInput");
         cx.bind_keys([
@@ -2078,6 +2066,8 @@ fn main() {
             KeyBinding::new("cmd-o", OpenVideoTab, None),
             KeyBinding::new("cmd-t", OpenVideoTab, None),
             KeyBinding::new("cmd-w", CloseActiveTab, None),
+            KeyBinding::new("cmd-shift-c", CopyAgentPrompt, None),
+            KeyBinding::new("cmd-shift-d", ToggleThemeAction, None),
             KeyBinding::new("cmd-1", SelectTab1, None),
             KeyBinding::new("cmd-2", SelectTab2, None),
             KeyBinding::new("cmd-3", SelectTab3, None),
@@ -2090,6 +2080,69 @@ fn main() {
             KeyBinding::new("cmd-q", QuitApp, None),
         ]);
 
+        // Native macOS Menu Bar (Snatch Cam style)
+        cx.set_menus(vec![
+            Menu {
+                name: "Studio Review".into(),
+                items: vec![
+                    MenuItem::os_submenu("Services", SystemMenuType::Services),
+                    MenuItem::separator(),
+                    MenuItem::action("Quit Studio Review", QuitApp),
+                ],
+            },
+            Menu {
+                name: "File".into(),
+                items: vec![
+                    MenuItem::action("Open Video in Tab…", OpenVideoTab),
+                    MenuItem::action("Copy Prompt for Agent", CopyAgentPrompt),
+                    MenuItem::separator(),
+                    MenuItem::action("Close Tab", CloseActiveTab),
+                ],
+            },
+            Menu {
+                name: "Edit".into(),
+                items: vec![
+                    MenuItem::action("Cut", Cut),
+                    MenuItem::action("Copy", Copy),
+                    MenuItem::action("Paste", Paste),
+                    MenuItem::separator(),
+                    MenuItem::action("Select All", SelectAll),
+                ],
+            },
+            Menu {
+                name: "View".into(),
+                items: vec![MenuItem::action("Toggle Light / Dark Theme", ToggleThemeAction)],
+            },
+            Menu {
+                name: "Playback".into(),
+                items: vec![
+                    MenuItem::action("Play / Pause", TogglePlay),
+                    MenuItem::action("Comment at Current Time", StartComment),
+                    MenuItem::separator(),
+                    MenuItem::action("Back 5 Seconds", SeekBack5),
+                    MenuItem::action("Forward 5 Seconds", SeekForward5),
+                    MenuItem::action("Back 10 Seconds", SeekBack10),
+                    MenuItem::action("Forward 10 Seconds", SeekForward10),
+                ],
+            },
+            Menu {
+                name: "Window".into(),
+                items: vec![
+                    MenuItem::action("Tab 1", SelectTab1),
+                    MenuItem::action("Tab 2", SelectTab2),
+                    MenuItem::action("Tab 3", SelectTab3),
+                    MenuItem::action("Tab 4", SelectTab4),
+                    MenuItem::action("Tab 5", SelectTab5),
+                ],
+            },
+        ]);
+
+        let titlebar = Some(TitlebarOptions {
+            title: None,
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(12.0), px(12.0))),
+        });
+
         let bounds = Bounds::centered(None, size(px(1440.0), px(920.0)), cx);
         let root_init = project_root.clone();
         let vid_init = video_path.clone();
@@ -2097,11 +2150,7 @@ fn main() {
         if let Ok(handle) = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Studio Review".into()),
-                    appears_transparent: false,
-                    traffic_light_position: None,
-                }),
+                titlebar: titlebar.clone(),
                 focus: true,
                 ..Default::default()
             },
@@ -2120,6 +2169,7 @@ fn main() {
                     .await;
                 while let Ok(new_video) = ipc_rx.try_recv() {
                     let root = root_ipc.clone();
+                    let tb = titlebar.clone();
                     let _ = cx.update(|cx| {
                         let handle = cx.try_global::<MainWindowHolder>().and_then(|h| h.0);
                         let delivered = handle
@@ -2136,11 +2186,7 @@ fn main() {
                             if let Ok(h) = cx.open_window(
                                 WindowOptions {
                                     window_bounds: Some(WindowBounds::Windowed(bounds)),
-                                    titlebar: Some(TitlebarOptions {
-                                        title: Some("Studio Review".into()),
-                                        appears_transparent: false,
-                                        traffic_light_position: None,
-                                    }),
+                                    titlebar: tb,
                                     focus: true,
                                     ..Default::default()
                                 },
