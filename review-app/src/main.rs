@@ -762,26 +762,27 @@ impl ReviewApp {
                                 )
                             })
                     }))
-                    // Flush "+" button right next to the tabs (Snatch Cam style)
+                    // Flush "+ New Tab" button right next to the tabs
                     .child(
                         div()
                             .id("new-tab-btn")
                             .flex()
                             .items_center()
                             .justify_center()
-                            .w(px(36.0))
+                            .gap_1()
+                            .px_3()
                             .h_full()
                             .cursor(CursorStyle::PointingHand)
                             .bg(t.muted)
                             .hover(|s| s.bg(t.card_hover))
                             .border_r_1()
                             .border_color(t.border)
-                            .text_size(px(15.0))
+                            .text_size(px(12.0))
                             .text_color(t.muted_foreground)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_video_dialog(window, cx);
                             }))
-                            .child("+"),
+                            .child("+ New Tab"),
                     )
                     // Draggable empty titlebar spacer
                     .child(
@@ -2093,7 +2094,7 @@ fn main() {
             Menu {
                 name: "File".into(),
                 items: vec![
-                    MenuItem::action("Open Video in Tab…", OpenVideoTab),
+                    MenuItem::action("New Tab…", OpenVideoTab),
                     MenuItem::action("Copy Prompt for Agent", CopyAgentPrompt),
                     MenuItem::separator(),
                     MenuItem::action("Close Tab", CloseActiveTab),
