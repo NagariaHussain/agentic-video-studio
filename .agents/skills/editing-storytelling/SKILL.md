@@ -15,8 +15,15 @@ Load this skill when designing an edit plan (`work/edl.json`), reviewing pacing/
   Instantly change camera scale right on a jump cut between consecutive same-layout shots (e.g., toggling `zoom` between `1.00` and `1.11–1.16` on `talking_head` or `pip`). Because the cut changes shot size along the camera axis (satisfying the perceptual principle behind the **30-degree rule**), the viewer's brain reads it as an intentional reframing or multi-cam switch rather than a glitchy jump cut.
   - Reset cleanly to `1.00` whenever the layout itself changes (`talking_head` ↔ `pip` ↔ `screen_only`), since the layout switch already hides the cut.
   - Keep `screen_only` at `1.00` unless intentionally zooming into a UI region.
-- **Lead Room / Eyeline Placement:**
+- **Lead Room / Eyeline Placement & Flipped Right-Side PiP Pattern:**
   Position the talking-head PiP or split pane so the speaker's gaze looks **inward toward the screen UI**, never off the outer edge of the frame (e.g., if the speaker looks right toward their monitor, place PiP on the **bottom-left** so their eyes point into the content).
+  - **PiP by Default (`screen_only` is the minority):** Keep PiP visible through the majority of screen demonstrations to maintain audience connection; switch to `screen_only` sparingly when dense UI requires full-canvas visibility (e.g., mobile preview / full-page details), then return to PiP.
+  - **Bottom-Right Flipped Override:** When active UI sits in the bottom-left corner behind the PiP (e.g., typing a prompt or left sidebar), shift the PiP card to **bottom-right with `hflip`** so the speaker's eyeline still leads inward toward the screen, then return to bottom-left once finished.
+  - **Animated PiP Transitions:** Ease the PiP card smoothly in and out (fast `ease-out` entrance / exit, ~220–280ms) rather than hard-popping it in and out of existence.
+- **Verbal Filler Trimming (Speaker Habit):**
+  Watch for repeated verbal tics (such as frequent `"right?"` / `"right"` endings) and trim redundant occurrences cleanly wherever word boundaries allow without clipping speech.
+- **Default Slow Fade-to-Black Outro:**
+  Always conclude the final cut with a slow, deliberate fade-to-black (1.2–1.5s video + audio fade-out) as the channel default outro.
 - **J-Cuts & L-Cuts (Split Edits):**
   Offset audio and video boundaries by `0.3–0.6s` on major scene changes so cuts feel invisible:
   - **J-Cut:** Start the *next* clip's audio slightly before the visual cuts (e.g., hear *"Let's look at the prototype"* on talking-head, cut to screen right on *"prototype"*).
