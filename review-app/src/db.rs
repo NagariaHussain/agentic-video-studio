@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, Result as SqlResult, params};
 
-use crate::model::{FeedbackFile, FeedbackItem};
+use crate::model::{AnnotationRect, FeedbackFile, FeedbackItem};
 
 #[derive(Debug, Clone)]
 pub struct VideoRecord {
@@ -75,7 +75,9 @@ impl ReviewDb {
                 layout TEXT,
                 source_sec REAL,
                 resolved INTEGER NOT NULL DEFAULT 0,
-                created_at INTEGER NOT NULL
+                created_at INTEGER NOT NULL,
+                attachment_path TEXT,
+                rect_json TEXT
             );
 
             CREATE INDEX IF NOT EXISTS idx_feedback_video_time
@@ -83,11 +85,13 @@ impl ReviewDb {
             ",
         )?;
 
-        // Safe incremental migration for existing DBs created before playhead persistence
+        // Safe incremental migrations for existing DBs
         let _ = conn.execute(
             "ALTER TABLE videos ADD COLUMN last_position_sec REAL NOT NULL DEFAULT 0.0",
             [],
         );
+        let _ = conn.execute("ALTER TABLE feedback ADD COLUMN attachment_path TEXT", []);
+        let _ = conn.execute("ALTER TABLE feedback ADD COLUMN rect_json TEXT", []);
 
         Ok(Self { conn, db_path })
     }
@@ -128,6 +132,8 @@ impl ReviewDb {
                     item.layout.as_deref(),
                     item.source_sec,
                     item.resolved,
+                    item.attachment_path.as_deref(),
+                    item.rect,
                 );
             }
         }
@@ -225,7 +231,7 @@ impl ReviewDb {
 
     pub fn list_feedback(&self, video_id: i64) -> SqlResult<Vec<FeedbackItem>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, timestamp_sec, end_sec, tag, text, cut_id, layout, source_sec, resolved
+            "SELECT id, timestamp_sec, end_sec, tag, text, cut_id, layout, source_sec, resolved, attachment_path, rect_json
              FROM feedback
              WHERE video_id = ?1
              ORDER BY timestamp_sec ASC, id ASC",
@@ -233,6 +239,11 @@ impl ReviewDb {
         let rows = stmt.query_map(params![video_id], |row| {
             let id: i64 = row.get(0)?;
             let resolved_int: i64 = row.get(8)?;
+            let attachment_path: Option<String> = row.get(9)?;
+            let rect_json: Option<String> = row.get(10)?;
+            let rect = rect_json
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<AnnotationRect>(s).ok());
             Ok(FeedbackItem {
                 id,
                 timestamp_sec: row.get(1)?,
@@ -243,6 +254,8 @@ impl ReviewDb {
                 layout: row.get(6)?,
                 source_sec: row.get(7)?,
                 resolved: resolved_int != 0,
+                attachment_path,
+                rect,
             })
         })?;
 
@@ -267,11 +280,14 @@ impl ReviewDb {
         layout: Option<&str>,
         source_sec: Option<f64>,
         resolved: bool,
+        attachment_path: Option<&str>,
+        rect: Option<AnnotationRect>,
     ) -> SqlResult<i64> {
+        let rect_json = rect.and_then(|r| serde_json::to_string(&r).ok());
         self.conn.execute(
             "INSERT INTO feedback (
-                video_id, timestamp_sec, end_sec, tag, text, cut_id, layout, source_sec, resolved, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                video_id, timestamp_sec, end_sec, tag, text, cut_id, layout, source_sec, resolved, created_at, attachment_path, rect_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 video_id,
                 (timestamp_sec * 100.0).round() / 100.0,
@@ -283,6 +299,8 @@ impl ReviewDb {
                 source_sec.map(|s| (s * 100.0).round() / 100.0),
                 if resolved { 1 } else { 0 },
                 now_unix(),
+                attachment_path,
+                rect_json,
             ],
         )?;
         Ok(self.conn.last_insert_rowid())

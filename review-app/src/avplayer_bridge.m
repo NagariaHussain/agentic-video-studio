@@ -1,3 +1,4 @@
+#import <AppKit/AppKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreImage/CoreImage.h>
@@ -396,4 +397,52 @@ void *avp_copy_preview_frame(void *handle) {
         }
     }
     return NULL;
+}
+
+static NSData *read_clipboard_image_data(void) {
+    NSPasteboard *pb = [NSPasteboard generalPasteboard];
+    NSArray<NSPasteboardType> *imageTypes = @[
+        NSPasteboardTypePNG,
+        NSPasteboardTypeTIFF,
+        @"public.jpeg",
+    ];
+    NSPasteboardType best = [pb availableTypeFromArray:imageTypes];
+    if (!best) return nil;
+    return [pb dataForType:best];
+}
+
+bool avp_has_clipboard_image(void) {
+    @autoreleasepool {
+        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        NSArray<NSPasteboardType> *imageTypes = @[
+            NSPasteboardTypePNG,
+            NSPasteboardTypeTIFF,
+            @"public.jpeg",
+        ];
+        return [pb availableTypeFromArray:imageTypes] != nil;
+    }
+}
+
+bool avp_save_clipboard_image(const char *dest_png_path) {
+    if (!dest_png_path) return false;
+    @autoreleasepool {
+        NSData *raw = read_clipboard_image_data();
+        if (!raw || raw.length == 0) return false;
+
+        NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:raw];
+        if (!rep) {
+            NSImage *img = [[NSImage alloc] initWithData:raw];
+            if (!img) return false;
+            NSData *tiff = [img TIFFRepresentation];
+            if (!tiff) return false;
+            rep = [NSBitmapImageRep imageRepWithData:tiff];
+        }
+        if (!rep) return false;
+
+        NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        if (!png || png.length == 0) return false;
+
+        NSString *nsPath = [NSString stringWithUTF8String:dest_png_path];
+        return [png writeToFile:nsPath atomically:YES];
+    }
 }

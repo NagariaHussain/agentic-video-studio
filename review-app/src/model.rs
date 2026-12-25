@@ -56,6 +56,42 @@ pub struct TranscriptCue {
     pub text: String,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct AnnotationRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl AnnotationRect {
+    pub fn normalized(x0: f32, y0: f32, x1: f32, y1: f32) -> Self {
+        let lx = x0.min(x1).clamp(0.0, 1.0);
+        let ly = y0.min(y1).clamp(0.0, 1.0);
+        let rx = x0.max(x1).clamp(0.0, 1.0);
+        let ry = y0.max(y1).clamp(0.0, 1.0);
+        Self {
+            x: lx,
+            y: ly,
+            w: (rx - lx).max(0.0),
+            h: (ry - ly).max(0.0),
+        }
+    }
+
+    pub fn is_meaningful(&self) -> bool {
+        self.w >= 0.015 && self.h >= 0.015
+    }
+
+    pub fn px_1080p(&self) -> (i32, i32, i32, i32) {
+        (
+            (self.x * 1920.0).round() as i32,
+            (self.y * 1080.0).round() as i32,
+            (self.w * 1920.0).round() as i32,
+            (self.h * 1080.0).round() as i32,
+        )
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FeedbackItem {
     #[serde(default)]
@@ -73,6 +109,10 @@ pub struct FeedbackItem {
     pub source_sec: Option<f64>,
     #[serde(default)]
     pub resolved: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rect: Option<AnnotationRect>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -266,6 +306,19 @@ pub fn build_agent_prompt(db_path: &Path, video_path: &Path, items: &[FeedbackIt
             item.tag,
             item.text
         ));
+        if let Some(rect) = item.rect {
+            let (px_x, px_y, px_w, px_h) = rect.px_1080p();
+            out.push_str(&format!(
+                "   - Region box: x={:.1}% y={:.1}% w={:.1}% h={:.1}% (1920x1080: x={px_x} y={px_y} w={px_w} h={px_h})\n",
+                rect.x * 100.0,
+                rect.y * 100.0,
+                rect.w * 100.0,
+                rect.h * 100.0
+            ));
+        }
+        if let Some(att) = &item.attachment_path {
+            out.push_str(&format!("   - Attached image: `{att}`\n"));
+        }
     }
     out
 }

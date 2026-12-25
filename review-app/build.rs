@@ -7,6 +7,7 @@ fn main() {
             .flag("-fobjc-arc")
             .compile("avplayer_bridge");
 
+        println!("cargo:rustc-link-lib=framework=AppKit");
         println!("cargo:rustc-link-lib=framework=AVFoundation");
         println!("cargo:rustc-link-lib=framework=CoreGraphics");
         println!("cargo:rustc-link-lib=framework=CoreImage");

@@ -41,6 +41,7 @@ actions!(
 pub enum TextInputEvent {
     Submit,
     Escape,
+    PasteImage,
 }
 
 pub fn bind_text_input_keys(cx: &mut App) {
@@ -266,6 +267,10 @@ impl TextInput {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::player::has_clipboard_image() {
+            cx.emit(TextInputEvent::PasteImage);
+            return;
+        }
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             let cleaned = text.replace("\r\n", "\n").replace('\r', "\n");
             self.replace_text_in_range(None, &cleaned, window, cx);

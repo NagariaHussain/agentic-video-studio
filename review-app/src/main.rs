@@ -11,9 +11,10 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::rc::Rc;
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os = "macos")]
 use core_foundation::base::TCFType;
@@ -23,17 +24,18 @@ use gpui::{
     App, Application, Bounds, ClipboardItem, Context, CursorStyle, Div, Entity, FocusHandle,
     Focusable, Global, KeyBinding, Menu, MenuItem, ModifiersChangedEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PathBuilder, PathPromptOptions,
-    Pixels, SharedString, SystemMenuType, TitlebarOptions, Window, WindowBounds, WindowControlArea,
-    WindowHandle, WindowOptions, actions, canvas, div, fill, point, prelude::*, px, rgb, rgba,
-    size, surface,
+    Pixels, Point, SharedString, SystemMenuType, TitlebarOptions, Window, WindowBounds,
+    WindowControlArea, WindowHandle, WindowOptions, actions, canvas, div, fill, img, point,
+    prelude::*, px, rgb, rgba, size, surface,
 };
 
 use db::{ReviewDb, VideoRecord};
 use model::{
-    FEEDBACK_TAGS, FeedbackItem, TimelineEntry, TranscriptCue, build_agent_prompt, format_mmss,
-    format_timecode, load_timeline_map_for, load_transcript_cues_for, resolve_entry_at,
+    AnnotationRect, FEEDBACK_TAGS, FeedbackItem, TimelineEntry, TranscriptCue, build_agent_prompt,
+    format_mmss, format_timecode, load_timeline_map_for, load_transcript_cues_for,
+    resolve_entry_at,
 };
-use player::VideoPlayer;
+use player::{VideoPlayer, save_clipboard_image};
 use text_input::{Copy, Cut, Paste, SelectAll, TextInput, TextInputEvent, bind_text_input_keys};
 use theme::{ShadcnTheme, ThemeMode};
 
@@ -56,6 +58,8 @@ actions!(
         MarkOut,
         JumpStart,
         StartComment,
+        PasteImageAction,
+        ToggleAnnotateMode,
         OpenVideoTab,
         CloseActiveTab,
         CopyAgentPrompt,
@@ -123,6 +127,9 @@ struct VideoTab {
     feedback: Vec<FeedbackItem>,
     locked_start_sec: Option<f64>,
     locked_end_sec: Option<f64>,
+    pending_attachment: Option<PathBuf>,
+    pending_rect: Option<AnnotationRect>,
+    active_view_rect: Option<(AnnotationRect, String)>,
     last_saved_pos: f64,
     last_pos_save: Instant,
     pending_restore_sec: Option<f64>,
@@ -177,6 +184,9 @@ impl VideoTab {
             feedback,
             locked_start_sec: None,
             locked_end_sec: None,
+            pending_attachment: None,
+            pending_rect: None,
+            active_view_rect: None,
             last_saved_pos: restore_pos,
             last_pos_save: Instant::now(),
             pending_restore_sec: if restore_pos > 0.1 {
@@ -243,6 +253,12 @@ struct ReviewApp {
     #[cfg(target_os = "macos")]
     hover_frame: Option<CVPixelBuffer>,
 
+    // Video-stage rectangle annotation state
+    stage_bounds: Rc<Cell<Bounds<Pixels>>>,
+    annotate_mode: bool,
+    is_drawing_rect: bool,
+    rect_anchor_norm: Option<(f32, f32)>,
+
     // UI state
     theme_mode: ThemeMode,
     sidebar_tab: SidebarTab,
@@ -263,6 +279,8 @@ impl ReviewApp {
         seed_comment: Option<String>,
         seed_hover_sec: Option<f64>,
         seed_fullscreen: bool,
+        seed_rect: Option<AnnotationRect>,
+        seed_attach: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -272,12 +290,18 @@ impl ReviewApp {
         } else {
             ReviewDb::open(&project_root).expect("failed to open SQLite review database")
         };
-        let first_tab = VideoTab::open(&project_root, &db, initial_video);
+        let mut first_tab = VideoTab::open(&project_root, &db, initial_video);
+        if let Some(r) = seed_rect {
+            first_tab.pending_rect = Some(r);
+        }
+        if let Some(att) = seed_attach {
+            first_tab.pending_attachment = Some(att);
+        }
         let videos = db.list_videos().unwrap_or_default();
 
         let comment_input = cx.new(|cx| {
             let mut input = TextInput::new(
-                "Add timestamped feedback… (Enter to save, Shift+Enter newline, Esc cancel)",
+                "Add feedback… (Enter save · ⌘V paste screenshot · Box/⌥+Drag on video)",
                 cx,
             );
             if let Some(seed) = seed_comment.as_deref() {
@@ -291,10 +315,16 @@ impl ReviewApp {
             window,
             |this, _, event: &TextInputEvent, window, cx| match event {
                 TextInputEvent::Submit => this.save_current_comment(window, cx),
+                TextInputEvent::PasteImage => this.paste_clipboard_image(window, cx),
                 TextInputEvent::Escape => {
+                    this.annotate_mode = false;
+                    this.is_drawing_rect = false;
+                    this.rect_anchor_norm = None;
                     let tab = this.active_tab_mut();
                     tab.locked_start_sec = None;
                     tab.locked_end_sec = None;
+                    tab.pending_attachment = None;
+                    tab.pending_rect = None;
                     window.focus(&this.focus_handle);
                     cx.notify();
                 }
@@ -371,6 +401,10 @@ impl ReviewApp {
             hover_time_sec: seed_hover_sec,
             #[cfg(target_os = "macos")]
             hover_frame: None,
+            stage_bounds: Rc::new(Cell::new(Bounds::default())),
+            annotate_mode: false,
+            is_drawing_rect: false,
+            rect_anchor_norm: None,
             theme_mode: ThemeMode::Dark,
             sidebar_tab: SidebarTab::Feedback,
             expanded_resolved_ids: HashSet::new(),
@@ -542,6 +576,18 @@ impl ReviewApp {
     }
 
     fn exit_full_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.annotate_mode || self.is_drawing_rect {
+            self.annotate_mode = false;
+            self.is_drawing_rect = false;
+            self.rect_anchor_norm = None;
+            cx.notify();
+            return;
+        }
+        if self.active_tab().active_view_rect.is_some() {
+            self.active_tab_mut().active_view_rect = None;
+            cx.notify();
+            return;
+        }
         if self.video_fullscreen {
             self.video_fullscreen = false;
             if window.is_fullscreen() {
@@ -549,6 +595,199 @@ impl ReviewApp {
             }
             cx.notify();
         }
+    }
+
+    fn attachments_dir(&self) -> PathBuf {
+        let dir = if self.dev_mode {
+            PathBuf::from("/tmp/studio-review-dev-attachments")
+        } else {
+            self.project_root.join("work/review_attachments")
+        };
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    fn unique_attachment_path(&self, ext: &str) -> PathBuf {
+        let ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let clean_ext = ext
+            .trim_start_matches('.')
+            .to_ascii_lowercase();
+        let ext_use = if clean_ext.is_empty() {
+            "png".to_string()
+        } else {
+            clean_ext
+        };
+        self.attachments_dir().join(format!("att_{ms}.{ext_use}"))
+    }
+
+    fn paste_clipboard_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dest = self.unique_attachment_path("png");
+        if save_clipboard_image(&dest) {
+            if self.video_fullscreen {
+                self.video_fullscreen = false;
+                if window.is_fullscreen() {
+                    window.toggle_fullscreen();
+                }
+            }
+            {
+                let tab = self.active_tab_mut();
+                tab.pause();
+                if tab.locked_start_sec.is_none() {
+                    tab.locked_start_sec = Some(tab.current_time);
+                }
+                tab.pending_attachment = Some(dest);
+            }
+            self.sidebar_tab = SidebarTab::Feedback;
+            self.flash_hud(false, "Attached image from clipboard");
+            let input_focus = self.comment_input.read(cx).focus_handle(cx);
+            window.focus(&input_focus);
+            cx.notify();
+        } else {
+            self.flash_hud(
+                self.active_tab().is_playing,
+                "No image in clipboard (copy a screenshot first)",
+            );
+            cx.notify();
+        }
+    }
+
+    fn attach_image_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Attach Image to Comment".into()),
+        });
+        let win_handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = receiver.await {
+                if let Some(src) = paths.into_iter().next() {
+                    let ext = src
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    let is_image = matches!(
+                        ext.as_str(),
+                        "png" | "jpg" | "jpeg" | "webp" | "gif" | "tiff" | "tif" | "heic"
+                    );
+                    if !is_image {
+                        return;
+                    }
+                    let _ = win_handle.update(cx, |_, window, cx| {
+                        let _ = this.update(cx, |app, cx| {
+                            let dest = app.unique_attachment_path(&ext);
+                            if fs::copy(&src, &dest).is_ok() {
+                                {
+                                    let tab = app.active_tab_mut();
+                                    tab.pause();
+                                    if tab.locked_start_sec.is_none() {
+                                        tab.locked_start_sec = Some(tab.current_time);
+                                    }
+                                    tab.pending_attachment = Some(dest);
+                                }
+                                app.sidebar_tab = SidebarTab::Feedback;
+                                app.flash_hud(false, "Attached image");
+                                let input_focus = app.comment_input.read(cx).focus_handle(cx);
+                                window.focus(&input_focus);
+                                cx.notify();
+                            }
+                        });
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn toggle_annotate_mode(&mut self, cx: &mut Context<Self>) {
+        self.annotate_mode = !self.annotate_mode;
+        self.is_drawing_rect = false;
+        self.rect_anchor_norm = None;
+        if self.annotate_mode {
+            let tab = self.active_tab_mut();
+            tab.pause();
+            tab.active_view_rect = None;
+            if tab.locked_start_sec.is_none() {
+                tab.locked_start_sec = Some(tab.current_time);
+            }
+            self.flash_hud(false, "Box mode: drag on video (Esc to cancel)");
+        }
+        cx.notify();
+    }
+
+    fn video_aspect(&self) -> f32 {
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(frame) = &self.active_tab().current_frame {
+                let w = frame.get_width() as f32;
+                let h = frame.get_height() as f32;
+                if w > 1.0 && h > 1.0 {
+                    return w / h;
+                }
+            }
+        }
+        16.0 / 9.0
+    }
+
+    fn stage_content_rect(stage: Bounds<Pixels>, aspect: f32) -> (f32, f32, f32, f32) {
+        let sx = f32::from(stage.origin.x);
+        let sy = f32::from(stage.origin.y);
+        let sw = f32::from(stage.size.width).max(1.0);
+        let sh = f32::from(stage.size.height).max(1.0);
+        let a = if aspect > 0.1 { aspect } else { 16.0 / 9.0 };
+        if sw / sh > a {
+            let ch = sh;
+            let cw = sh * a;
+            (sx + (sw - cw) * 0.5, sy, cw, ch)
+        } else {
+            let cw = sw;
+            let ch = sw / a;
+            (sx, sy + (sh - ch) * 0.5, cw, ch)
+        }
+    }
+
+    fn stage_point_to_norm(&self, pos: Point<Pixels>) -> Option<(f32, f32)> {
+        let b = self.stage_bounds.get();
+        if f32::from(b.size.width) <= 1.0 || f32::from(b.size.height) <= 1.0 {
+            return None;
+        }
+        let (cx0, cy0, cw, ch) = Self::stage_content_rect(b, self.video_aspect());
+        let nx = ((f32::from(pos.x) - cx0) / cw).clamp(0.0, 1.0);
+        let ny = ((f32::from(pos.y) - cy0) / ch).clamp(0.0, 1.0);
+        Some((nx, ny))
+    }
+
+    fn finish_rect_annotation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_drawing_rect {
+            return;
+        }
+        self.is_drawing_rect = false;
+        self.rect_anchor_norm = None;
+        let meaningful = self
+            .active_tab()
+            .pending_rect
+            .filter(|r| r.is_meaningful());
+        if let Some(rect) = meaningful {
+            self.annotate_mode = false;
+            if self.video_fullscreen {
+                self.video_fullscreen = false;
+                if window.is_fullscreen() {
+                    window.toggle_fullscreen();
+                }
+            }
+            self.sidebar_tab = SidebarTab::Feedback;
+            let (px_x, px_y, px_w, px_h) = rect.px_1080p();
+            self.flash_hud(false, format!("Box {px_x},{px_y} ({px_w}×{px_h})"));
+            let input_focus = self.comment_input.read(cx).focus_handle(cx);
+            window.focus(&input_focus);
+        } else {
+            self.active_tab_mut().pending_rect = None;
+        }
+        cx.notify();
     }
 
     fn render_fullscreen_icon(is_fs: bool, color: gpui::Rgba) -> impl IntoElement {
@@ -743,6 +982,10 @@ impl ReviewApp {
         }
         if let Some(playing) = new_playing {
             self.active_tab_mut().is_playing = playing;
+            if playing {
+                self.active_tab_mut().active_view_rect = None;
+                self.annotate_mode = false;
+            }
             let t = self.active_tab().current_time;
             if playing {
                 self.flash_hud(true, format!("Playing {active_speed:.2}x · {}", format_timecode(t)));
@@ -774,7 +1017,10 @@ impl ReviewApp {
             None
         };
         if let Some(r) = next_rate {
-            self.active_tab_mut().is_playing = true;
+            let tab = self.active_tab_mut();
+            tab.is_playing = true;
+            tab.active_view_rect = None;
+            self.annotate_mode = false;
             self.flash_hud(true, format!("Forward {r:.1}x"));
             cx.notify();
         }
@@ -804,7 +1050,10 @@ impl ReviewApp {
         };
         match result {
             Some(Ok(r)) => {
-                self.active_tab_mut().is_playing = true;
+                let tab = self.active_tab_mut();
+                tab.is_playing = true;
+                tab.active_view_rect = None;
+                self.annotate_mode = false;
                 self.flash_hud(true, format!("Reverse {:.1}x", r.abs()));
                 cx.notify();
             }
@@ -979,10 +1228,21 @@ impl ReviewApp {
     }
 
     fn save_current_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.comment_input.read(cx).text().trim().to_string();
-        if text.is_empty() {
+        let raw_text = self.comment_input.read(cx).text().trim().to_string();
+        let pending_att = self.active_tab().pending_attachment.clone();
+        let pending_rect = self.active_tab().pending_rect.filter(|r| r.is_meaningful());
+        if raw_text.is_empty() && pending_att.is_none() && pending_rect.is_none() {
             return;
         }
+        let text = if !raw_text.is_empty() {
+            raw_text
+        } else if pending_att.is_some() && pending_rect.is_some() {
+            "Annotated region + attached image".to_string()
+        } else if pending_att.is_some() {
+            "Attached image".to_string()
+        } else {
+            "Annotated region".to_string()
+        };
         let (vid, ts, end_sec, cut_id, layout, source_sec) = {
             let tab = self.active_tab();
             let ts = tab.locked_start_sec.unwrap_or(tab.current_time);
@@ -1003,25 +1263,38 @@ impl ReviewApp {
                 };
             (tab.video_id, ts, end_sec, cut_id, layout, source_sec)
         };
+        let att_str = pending_att
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string());
+        let tag = FEEDBACK_TAGS[self.selected_tag_idx];
 
         let _ = self.db.insert_feedback(
             vid,
             ts,
             end_sec,
-            FEEDBACK_TAGS[self.selected_tag_idx],
+            tag,
             &text,
             cut_id.as_deref(),
             layout.as_deref(),
             source_sec,
             false,
+            att_str.as_deref(),
+            pending_rect,
         );
         self.refresh_db_lists();
 
         self.comment_input
             .update(cx, |input, cx| input.clear(window, cx));
+        self.annotate_mode = false;
+        self.is_drawing_rect = false;
+        self.rect_anchor_norm = None;
         let tab = self.active_tab_mut();
         tab.locked_start_sec = None;
         tab.locked_end_sec = None;
+        tab.pending_attachment = None;
+        tab.pending_rect = None;
+        tab.active_view_rect =
+            pending_rect.map(|r| (r, format!("{} · {}", format_timecode(ts), tag)));
         window.focus(&self.focus_handle);
         cx.notify();
     }
@@ -1413,7 +1686,11 @@ impl ReviewApp {
 
     fn render_play_pause_overlay(&self) -> impl IntoElement {
         let tab = self.active_tab();
-        let show_paused = !tab.is_playing;
+        let suppressing_paused = self.annotate_mode
+            || self.is_drawing_rect
+            || tab.pending_rect.is_some()
+            || tab.active_view_rect.is_some();
+        let show_paused = !tab.is_playing && !suppressing_paused;
         let show_transient = self.hud_until.is_some();
         let visible = show_paused || show_transient;
         let draw_play_icon = if show_transient {
@@ -1503,6 +1780,153 @@ impl ReviewApp {
                         .text_size(px(11.0))
                         .text_color(rgb(0xe4e4e7))
                         .child(status_text),
+                )
+            })
+    }
+
+    fn render_annotation_overlay(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tab = self.active_tab();
+        let pending_rect = tab.pending_rect;
+        let active_view = tab.active_view_rect.clone();
+        let stage_bounds_cell = self.stage_bounds.clone();
+        let aspect = self.video_aspect();
+        let annotate_mode = self.annotate_mode;
+
+        let active_label = active_view.as_ref().map(|(_, lbl)| lbl.clone());
+        let active_rect = active_view.as_ref().map(|(r, _)| *r);
+
+        div()
+            .absolute()
+            .inset_0()
+            .child(
+                canvas(
+                    move |bounds, _window, _cx| {
+                        stage_bounds_cell.set(bounds);
+                    },
+                    move |bounds, _, window, _cx| {
+                        let (cx0, cy0, cw, ch) = Self::stage_content_rect(bounds, aspect);
+                        let paint_box =
+                            |rect: AnnotationRect,
+                             fill_rgba: u32,
+                             stroke_rgb: u32,
+                             show_handles: bool,
+                             window: &mut Window| {
+                                let rx = cx0 + rect.x * cw;
+                                let ry = cy0 + rect.y * ch;
+                                let rw = (rect.w * cw).max(2.0);
+                                let rh = (rect.h * ch).max(2.0);
+                                let border = 2.5f32;
+                                // Translucent tint inside box
+                                window.paint_quad(fill(
+                                    Bounds::new(point(px(rx), px(ry)), size(px(rw), px(rh))),
+                                    rgba(fill_rgba),
+                                ));
+                                // Crisp 4-edge frame
+                                window.paint_quad(fill(
+                                    Bounds::new(point(px(rx), px(ry)), size(px(rw), px(border))),
+                                    rgb(stroke_rgb),
+                                ));
+                                window.paint_quad(fill(
+                                    Bounds::new(
+                                        point(px(rx), px(ry + rh - border)),
+                                        size(px(rw), px(border)),
+                                    ),
+                                    rgb(stroke_rgb),
+                                ));
+                                window.paint_quad(fill(
+                                    Bounds::new(point(px(rx), px(ry)), size(px(border), px(rh))),
+                                    rgb(stroke_rgb),
+                                ));
+                                window.paint_quad(fill(
+                                    Bounds::new(
+                                        point(px(rx + rw - border), px(ry)),
+                                        size(px(border), px(rh)),
+                                    ),
+                                    rgb(stroke_rgb),
+                                ));
+                                if show_handles {
+                                    let hs = 7.0f32;
+                                    let half = hs * 0.5;
+                                    for (hx, hy) in [
+                                        (rx, ry),
+                                        (rx + rw, ry),
+                                        (rx, ry + rh),
+                                        (rx + rw, ry + rh),
+                                    ] {
+                                        window.paint_quad(fill(
+                                            Bounds::new(
+                                                point(px(hx - half), px(hy - half)),
+                                                size(px(hs), px(hs)),
+                                            ),
+                                            rgb(0xfef3c7),
+                                        ));
+                                    }
+                                }
+                            };
+
+                        if let Some(r) = active_rect {
+                            paint_box(r, 0xf59e0b1f, 0xf59e0b, false, window);
+                        }
+                        if let Some(r) = pending_rect {
+                            paint_box(r, 0xf59e0b2e, 0xfbbf24, true, window);
+                        }
+                    },
+                )
+                .size_full(),
+            )
+            .when(annotate_mode, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top_3()
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .px_3()
+                                .py_1()
+                                .rounded_full()
+                                .bg(rgba(0x09090be0))
+                                .border_1()
+                                .border_color(rgb(0xf59e0b))
+                                .text_size(px(11.0))
+                                .text_color(rgb(0xfef3c7))
+                                .child("Drag on video to draw a callout box · Esc to cancel"),
+                        ),
+                )
+            })
+            .when_some(active_label, |el, lbl| {
+                el.child(
+                    div()
+                        .id("active-rect-badge")
+                        .absolute()
+                        .top_3()
+                        .left_3()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .px_2p5()
+                        .py_1()
+                        .rounded_md()
+                        .bg(rgba(0x09090bd9))
+                        .border_1()
+                        .border_color(rgb(0xf59e0b))
+                        .text_size(px(11.0))
+                        .text_color(rgb(0xfef3c7))
+                        .cursor(CursorStyle::PointingHand)
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.active_tab_mut().active_view_rect = None;
+                            cx.notify();
+                        }))
+                        .child(div().size(px(7.0)).rounded_full().bg(rgb(0xf59e0b)))
+                        .child(format!("Box · {lbl}"))
+                        .child(div().text_color(rgb(0xa1a1aa)).child("×")),
                 )
             })
     }
@@ -2057,6 +2481,10 @@ impl ReviewApp {
             _ => format!("@ {}", format_timecode(start_ts)),
         };
         let has_locked = tab.locked_start_sec.is_some() || tab.locked_end_sec.is_some();
+        let pending_att = tab.pending_attachment.clone();
+        let pending_rect = tab.pending_rect.filter(|r| r.is_meaningful());
+        let has_pending_media = pending_att.is_some() || pending_rect.is_some();
+        let box_active = self.annotate_mode || pending_rect.is_some();
 
         div()
             .flex()
@@ -2066,10 +2494,17 @@ impl ReviewApp {
             .rounded_lg()
             .bg(t.card)
             .border_1()
-            .border_color(if has_locked { t.ring } else { t.border })
+            .border_color(if box_active {
+                t.warning
+            } else if has_locked {
+                t.ring
+            } else {
+                t.border
+            })
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap_2()
@@ -2154,7 +2589,85 @@ impl ReviewApp {
                                         }))
                                         .child("Clear"),
                                 )
-                            }),
+                            })
+                            .child(
+                                div()
+                                    .id("annotate-box-btn")
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_md()
+                                    .bg(if box_active {
+                                        rgba(0xf59e0b26)
+                                    } else {
+                                        t.background
+                                    })
+                                    .hover(|s| {
+                                        s.bg(if box_active {
+                                            rgba(0xf59e0b38)
+                                        } else {
+                                            t.accent
+                                        })
+                                    })
+                                    .border_1()
+                                    .border_color(if box_active { t.warning } else { t.border })
+                                    .text_size(px(11.0))
+                                    .text_color(if box_active {
+                                        t.warning
+                                    } else {
+                                        t.muted_foreground
+                                    })
+                                    .cursor(CursorStyle::PointingHand)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_annotate_mode(cx);
+                                    }))
+                                    .child(if self.annotate_mode {
+                                        "Drawing…"
+                                    } else {
+                                        "Box"
+                                    })
+                                    .when(self.cmd_held, |el| {
+                                        el.child(Self::kbd_badge("A", box_active, &t))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id("attach-image-btn")
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_md()
+                                    .bg(if pending_att.is_some() {
+                                        t.secondary
+                                    } else {
+                                        t.background
+                                    })
+                                    .hover(|s| s.bg(t.accent))
+                                    .border_1()
+                                    .border_color(if pending_att.is_some() {
+                                        t.ring
+                                    } else {
+                                        t.border
+                                    })
+                                    .text_size(px(11.0))
+                                    .text_color(if pending_att.is_some() {
+                                        t.foreground
+                                    } else {
+                                        t.muted_foreground
+                                    })
+                                    .cursor(CursorStyle::PointingHand)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.attach_image_dialog(window, cx);
+                                    }))
+                                    .child("+ Image")
+                                    .when(self.cmd_held, |el| {
+                                        el.child(Self::kbd_badge("⌘V", pending_att.is_some(), &t))
+                                    }),
+                            ),
                     )
                     .child(
                         div()
@@ -2189,6 +2702,96 @@ impl ReviewApp {
                             })),
                     ),
             )
+            .when(has_pending_media, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .when_some(pending_att.clone(), |row, att_path| {
+                            let fname = att_path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("image.png")
+                                .to_string();
+                            row.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .pl_1()
+                                    .pr_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(t.muted)
+                                    .border_1()
+                                    .border_color(t.border)
+                                    .child(
+                                        img(att_path)
+                                            .w(px(52.0))
+                                            .h(px(30.0))
+                                            .rounded_sm()
+                                            .object_fit(ObjectFit::Cover),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(t.foreground)
+                                            .child(fname),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("clear-pending-att")
+                                            .px_1()
+                                            .rounded_sm()
+                                            .text_size(px(11.0))
+                                            .text_color(t.muted_foreground)
+                                            .hover(|s| s.bg(t.secondary))
+                                            .cursor(CursorStyle::PointingHand)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.active_tab_mut().pending_attachment = None;
+                                                cx.notify();
+                                            }))
+                                            .child("×"),
+                                    ),
+                            )
+                        })
+                        .when_some(pending_rect, |row, rect| {
+                            let (px_x, px_y, px_w, px_h) = rect.px_1080p();
+                            row.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(rgba(0xf59e0b1f))
+                                    .border_1()
+                                    .border_color(t.warning)
+                                    .text_size(px(11.0))
+                                    .text_color(t.warning)
+                                    .child(format!("Box · {px_x},{px_y} ({px_w}×{px_h})"))
+                                    .child(
+                                        div()
+                                            .id("clear-pending-rect")
+                                            .px_1()
+                                            .rounded_sm()
+                                            .text_size(px(11.0))
+                                            .text_color(t.warning)
+                                            .hover(|s| s.bg(rgba(0xf59e0b33)))
+                                            .cursor(CursorStyle::PointingHand)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.active_tab_mut().pending_rect = None;
+                                                cx.notify();
+                                            }))
+                                            .child("×"),
+                                    ),
+                            )
+                        }),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -2363,6 +2966,13 @@ impl ReviewApp {
                     (Some(c), None) => c.clone(),
                     _ => String::new(),
                 };
+                let item_rect = item.rect;
+                let item_att = item.attachment_path.clone();
+                let has_att_file = item_att
+                    .as_deref()
+                    .map(|p| Path::new(p).exists())
+                    .unwrap_or(false);
+                let rect_label_for_click = format!("{time_label} · {}", item.tag);
 
                 // Collapsed compact row for acted-upon (resolved) comments at lighter opacity
                 if resolved && !is_expanded {
@@ -2379,6 +2989,7 @@ impl ReviewApp {
                             clean
                         }
                     };
+                    let rect_click_lbl = rect_label_for_click.clone();
                     return div()
                         .id(("fb-card", idx))
                         .flex()
@@ -2398,6 +3009,8 @@ impl ReviewApp {
                         .cursor(CursorStyle::PointingHand)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.toggle_resolved_expanded(item_id, cx);
+                            this.active_tab_mut().active_view_rect =
+                                item_rect.map(|r| (r, rect_click_lbl.clone()));
                             this.seek_to(ts, cx);
                         }))
                         .child(
@@ -2426,6 +3039,32 @@ impl ReviewApp {
                                         .text_color(t.muted_foreground)
                                         .child(time_label),
                                 )
+                                .when(item_rect.is_some(), |row| {
+                                    row.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .px_1()
+                                            .py(px(1.0))
+                                            .rounded_sm()
+                                            .bg(rgba(0xf59e0b22))
+                                            .text_size(px(9.0))
+                                            .text_color(t.warning)
+                                            .child("Box"),
+                                    )
+                                })
+                                .when(has_att_file, |row| {
+                                    row.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .px_1()
+                                            .py(px(1.0))
+                                            .rounded_sm()
+                                            .bg(t.secondary)
+                                            .text_size(px(9.0))
+                                            .text_color(t.muted_foreground)
+                                            .child("Img"),
+                                    )
+                                })
                                 .child(
                                     div()
                                         .flex_1()
@@ -2471,6 +3110,7 @@ impl ReviewApp {
                         .into_any_element();
                 }
 
+                let rect_click_lbl = rect_label_for_click;
                 div()
                     .id(("fb-card", idx))
                     .flex()
@@ -2493,6 +3133,8 @@ impl ReviewApp {
                     .border_color(t.border)
                     .cursor(CursorStyle::PointingHand)
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        this.active_tab_mut().active_view_rect =
+                            item_rect.map(|r| (r, rect_click_lbl.clone()));
                         this.seek_to(ts, cx);
                     }))
                     .child(
@@ -2538,7 +3180,21 @@ impl ReviewApp {
                                             .text_size(px(11.0))
                                             .text_color(t.muted_foreground)
                                             .child(item.tag.clone()),
-                                    ),
+                                    )
+                                    .when(item_rect.is_some(), |row| {
+                                        row.child(
+                                            div()
+                                                .px_1p5()
+                                                .py_0p5()
+                                                .rounded_sm()
+                                                .bg(rgba(0xf59e0b22))
+                                                .border_1()
+                                                .border_color(t.warning)
+                                                .text_size(px(10.0))
+                                                .text_color(t.warning)
+                                                .child("Box"),
+                                        )
+                                    }),
                             )
                             .child(
                                 div()
@@ -2615,6 +3271,57 @@ impl ReviewApp {
                             })
                             .child(item.text.clone()),
                     )
+                    .when(has_att_file, |el| {
+                        let att = item_att.clone().unwrap();
+                        let att_open = att.clone();
+                        let fname = Path::new(&att)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("attachment.png")
+                            .to_string();
+                        el.child(
+                            div()
+                                .id(("fb-att", idx))
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .p_1()
+                                .rounded_md()
+                                .bg(t.background)
+                                .border_1()
+                                .border_color(t.border)
+                                .hover(|s| s.border_color(t.ring))
+                                .cursor(CursorStyle::PointingHand)
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.stop_propagation();
+                                    let _ = Command::new("open").arg(&att_open).spawn();
+                                }))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .h(px(112.0))
+                                        .rounded_sm()
+                                        .overflow_hidden()
+                                        .bg(rgb(0x000000))
+                                        .child(
+                                            img(PathBuf::from(att))
+                                                .size_full()
+                                                .object_fit(ObjectFit::Contain),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .px_1()
+                                        .text_size(px(10.0))
+                                        .text_color(t.muted_foreground)
+                                        .child(fname)
+                                        .child("Open ↗"),
+                                ),
+                        )
+                    })
                     .when(!meta.is_empty(), |el| {
                         el.child(
                             div()
@@ -2795,6 +3502,12 @@ impl Render for ReviewApp {
             }))
             .on_action(cx.listener(Self::toggle_play_action))
             .on_action(cx.listener(Self::start_comment_action))
+            .on_action(cx.listener(|this, _: &PasteImageAction, window, cx| {
+                this.paste_clipboard_image(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleAnnotateMode, _, cx| {
+                this.toggle_annotate_mode(cx);
+            }))
             .on_action(cx.listener(|this, _: &ShuttleReverse, _, cx| this.shuttle_reverse(cx)))
             .on_action(cx.listener(|this, _: &ShuttleStop, _, cx| this.shuttle_stop(cx)))
             .on_action(cx.listener(|this, _: &ShuttleForward, _, cx| this.shuttle_forward(cx)))
@@ -2873,11 +3586,69 @@ impl Render for ReviewApp {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .cursor(CursorStyle::PointingHand)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        window.focus(&this.focus_handle);
-                                        this.toggle_playback(cx);
-                                    }))
+                                    .cursor(if self.annotate_mode || self.is_drawing_rect {
+                                        CursorStyle::Crosshair
+                                    } else {
+                                        CursorStyle::PointingHand
+                                    })
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                                            if this.annotate_mode || ev.modifiers.alt {
+                                                {
+                                                    let tab = this.active_tab_mut();
+                                                    tab.pause();
+                                                    tab.active_view_rect = None;
+                                                    if tab.locked_start_sec.is_none() {
+                                                        tab.locked_start_sec =
+                                                            Some(tab.current_time);
+                                                    }
+                                                }
+                                                if let Some((nx, ny)) =
+                                                    this.stage_point_to_norm(ev.position)
+                                                {
+                                                    this.is_drawing_rect = true;
+                                                    this.rect_anchor_norm = Some((nx, ny));
+                                                    this.active_tab_mut().pending_rect =
+                                                        Some(AnnotationRect::normalized(
+                                                            nx, ny, nx, ny,
+                                                        ));
+                                                    cx.notify();
+                                                }
+                                            } else {
+                                                window.focus(&this.focus_handle);
+                                                this.toggle_playback(cx);
+                                            }
+                                        }),
+                                    )
+                                    .on_mouse_move(cx.listener(
+                                        |this, ev: &MouseMoveEvent, _, cx| {
+                                            if this.is_drawing_rect {
+                                                if let (Some((ax, ay)), Some((nx, ny))) = (
+                                                    this.rect_anchor_norm,
+                                                    this.stage_point_to_norm(ev.position),
+                                                ) {
+                                                    this.active_tab_mut().pending_rect =
+                                                        Some(AnnotationRect::normalized(
+                                                            ax, ay, nx, ny,
+                                                        ));
+                                                    cx.notify();
+                                                }
+                                            }
+                                        },
+                                    ))
+                                    .on_mouse_up(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _: &MouseUpEvent, window, cx| {
+                                            this.finish_rect_annotation(window, cx);
+                                        }),
+                                    )
+                                    .on_mouse_up_out(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _: &MouseUpEvent, window, cx| {
+                                            this.finish_rect_annotation(window, cx);
+                                        }),
+                                    )
                                     .child({
                                         #[cfg(target_os = "macos")]
                                         {
@@ -2904,6 +3675,7 @@ impl Render for ReviewApp {
                                                 .into_any_element()
                                         }
                                     })
+                                    .child(self.render_annotation_overlay(cx))
                                     .child(self.render_play_pause_overlay())
                                     .child(
                                         div()
@@ -2918,6 +3690,9 @@ impl Render for ReviewApp {
                                             .border_1()
                                             .border_color(rgba(0xfafafa28))
                                             .cursor(CursorStyle::PointingHand)
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 cx.stop_propagation();
                                                 this.toggle_full_screen(window, cx);
@@ -2963,6 +3738,8 @@ struct LaunchArgs {
     seed_comment: Option<String>,
     seed_hover_sec: Option<f64>,
     seed_fullscreen: bool,
+    seed_rect: Option<AnnotationRect>,
+    seed_attach: Option<PathBuf>,
 }
 
 fn parse_launch_args() -> LaunchArgs {
@@ -2979,6 +3756,8 @@ fn parse_launch_args() -> LaunchArgs {
     let mut seed_comment: Option<String> = None;
     let mut seed_hover_sec: Option<f64> = None;
     let mut seed_fullscreen = false;
+    let mut seed_rect: Option<AnnotationRect> = None;
+    let mut seed_attach: Option<PathBuf> = None;
     let mut positional_video: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -2993,6 +3772,27 @@ fn parse_launch_args() -> LaunchArgs {
             "--seed-hover" => {
                 if let Some(val) = args.next() {
                     seed_hover_sec = val.parse::<f64>().ok();
+                }
+            }
+            "--seed-rect" => {
+                if let Some(val) = args.next() {
+                    let parts: Vec<f32> = val
+                        .split(',')
+                        .filter_map(|p| p.trim().parse::<f32>().ok())
+                        .collect();
+                    if parts.len() == 4 {
+                        seed_rect = Some(AnnotationRect {
+                            x: parts[0],
+                            y: parts[1],
+                            w: parts[2],
+                            h: parts[3],
+                        });
+                    }
+                }
+            }
+            "--seed-attach" => {
+                if let Some(val) = args.next() {
+                    seed_attach = Some(PathBuf::from(val));
                 }
             }
             other if !other.starts_with("--") && positional_video.is_none() => {
@@ -3010,6 +3810,8 @@ fn parse_launch_args() -> LaunchArgs {
         seed_comment,
         seed_hover_sec,
         seed_fullscreen,
+        seed_rect,
+        seed_attach,
     }
 }
 
@@ -3085,6 +3887,8 @@ fn main() {
     let seed_comment = launch.seed_comment;
     let seed_hover_sec = launch.seed_hover_sec;
     let seed_fullscreen = launch.seed_fullscreen;
+    let seed_rect = launch.seed_rect;
+    let seed_attach = launch.seed_attach;
 
     // In normal mode, if Studio Review is already running, open this video as a tab in the existing window and exit.
     // In --dev/--test mode, run completely isolated without touching the production socket or database.
@@ -3139,6 +3943,8 @@ fn main() {
             KeyBinding::new("c", StartComment, ws),
             KeyBinding::new("m", StartComment, ws),
             KeyBinding::new("enter", StartComment, ws),
+            KeyBinding::new("a", ToggleAnnotateMode, ws),
+            KeyBinding::new("cmd-v", PasteImageAction, ws),
             KeyBinding::new("f", ToggleFullScreen, ws),
             KeyBinding::new("escape", ExitFullScreen, ws),
             KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
@@ -3239,6 +4045,7 @@ fn main() {
         let root_init = project_root.clone();
         let vid_init = video_path.clone();
         let seed_init = seed_comment.clone();
+        let seed_attach_init = seed_attach.clone();
 
         if let Ok(handle) = cx.open_window(
             WindowOptions {
@@ -3256,6 +4063,8 @@ fn main() {
                         seed_init,
                         seed_hover_sec,
                         seed_fullscreen,
+                        seed_rect,
+                        seed_attach_init,
                         window,
                         cx,
                     )
@@ -3298,7 +4107,8 @@ fn main() {
                                 move |window, cx| {
                                     cx.new(|cx| {
                                         ReviewApp::new(
-                                            root, new_video, dev_mode, None, None, false, window, cx,
+                                            root, new_video, dev_mode, None, None, false, None,
+                                            None, window, cx,
                                         )
                                     })
                                 },

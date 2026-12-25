@@ -22,6 +22,8 @@ unsafe extern "C" {
     fn avp_copy_current_frame(handle: *mut c_void) -> *mut c_void;
     fn avp_request_preview(handle: *mut c_void, seconds: f64);
     fn avp_copy_preview_frame(handle: *mut c_void) -> *mut c_void;
+    fn avp_has_clipboard_image() -> bool;
+    fn avp_save_clipboard_image(dest_png_path: *const c_char) -> bool;
 }
 
 pub struct VideoPlayer {
@@ -181,5 +183,32 @@ impl Drop for VideoPlayer {
             }
             self.handle = std::ptr::null_mut();
         }
+    }
+}
+
+pub fn has_clipboard_image() -> bool {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        avp_has_clipboard_image()
+    }
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+pub fn save_clipboard_image(dest_png: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let Some(s) = dest_png.to_str() else {
+            return false;
+        };
+        let Ok(cstr) = CString::new(s) else {
+            return false;
+        };
+        unsafe { avp_save_clipboard_image(cstr.as_ptr()) }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = dest_png;
+        false
     }
 }

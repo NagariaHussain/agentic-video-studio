@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 
 use crate::db::{ReviewDb, VideoRecord};
 use crate::model::{
-    FEEDBACK_TAGS, build_agent_prompt, format_mmss, format_timecode, load_timeline_map_for,
-    resolve_entry_at,
+    AnnotationRect, FEEDBACK_TAGS, build_agent_prompt, format_mmss, format_timecode,
+    load_timeline_map_for, resolve_entry_at,
 };
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
@@ -229,6 +229,21 @@ fn tool_definitions() -> Value {
                     "text": {
                         "type": "string",
                         "description": "Comment body."
+                    },
+                    "attachment_path": {
+                        "type": "string",
+                        "description": "Optional path to an attached screenshot or reference image."
+                    },
+                    "rect": {
+                        "type": "object",
+                        "description": "Optional normalized region annotation {x, y, w, h} in [0..1].",
+                        "properties": {
+                            "x": { "type": "number" },
+                            "y": { "type": "number" },
+                            "w": { "type": "number" },
+                            "h": { "type": "number" }
+                        },
+                        "required": ["x", "y", "w", "h"]
                     }
                 },
                 "required": ["timestamp_sec", "text"],
@@ -330,6 +345,16 @@ fn dispatch_tool(cfg: &McpConfig, name: &str, args: &Value) -> Result<Value, Str
                         ),
                         _ => format_timecode(item.timestamp_sec),
                     };
+                    let rect_val = item.rect.map(|r| {
+                        let (px_x, px_y, px_w, px_h) = r.px_1080p();
+                        json!({
+                            "x": (r.x * 1000.0).round() / 1000.0,
+                            "y": (r.y * 1000.0).round() / 1000.0,
+                            "w": (r.w * 1000.0).round() / 1000.0,
+                            "h": (r.h * 1000.0).round() / 1000.0,
+                            "px_1080p": { "x": px_x, "y": px_y, "w": px_w, "h": px_h }
+                        })
+                    });
                     json!({
                         "id": item.id,
                         "timestamp_sec": item.timestamp_sec,
@@ -341,7 +366,9 @@ fn dispatch_tool(cfg: &McpConfig, name: &str, args: &Value) -> Result<Value, Str
                         "layout": item.layout,
                         "source_sec": item.source_sec,
                         "source_mmss": item.source_sec.map(format_mmss),
-                        "resolved": item.resolved
+                        "resolved": item.resolved,
+                        "attachment_path": item.attachment_path,
+                        "rect": rect_val
                     })
                 })
                 .collect();
@@ -461,6 +488,16 @@ fn dispatch_tool(cfg: &McpConfig, name: &str, args: &Value) -> Result<Value, Str
                 })
                 .unwrap_or((None, None, None));
 
+            let attachment_path = args
+                .get("attachment_path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let rect = args
+                .get("rect")
+                .and_then(|v| serde_json::from_value::<AnnotationRect>(v.clone()).ok())
+                .filter(AnnotationRect::is_meaningful);
+
             let new_id = db
                 .insert_feedback(
                     vid.id,
@@ -472,6 +509,8 @@ fn dispatch_tool(cfg: &McpConfig, name: &str, args: &Value) -> Result<Value, Str
                     layout.as_deref(),
                     source_sec,
                     false,
+                    attachment_path,
+                    rect,
                 )
                 .map_err(|e| format!("DB error: {e}"))?;
 
