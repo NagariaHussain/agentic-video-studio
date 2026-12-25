@@ -1,0 +1,87 @@
+<style>
+#heading { position:absolute; top:221px; display:flex; align-items:center; gap:.24em; font-size:112px }
+#heading .stroke { background:var(--surface-violet-6) }
+#count { display:grid; text-align:center; width:1.32em }
+#count b { grid-area:1/1; position:relative; font-weight:700 }
+.row { position:absolute; left:0; width:100%; display:flex; gap:80px; justify-content:center }
+#parents { top:469px }
+#children { top:625px }
+figure { width:400px; text-align:center }
+.window { position:relative; width:400px; height:260px; border-radius:23px; background:var(--surface-gray-2);
+  box-shadow:inset 0 0 0 3px var(--outline-gray-3); overflow:hidden }
+.window svg { display:block }
+.ring { position:absolute; inset:0; border:5px solid var(--ink-violet-7); border-radius:inherit; opacity:0 }
+figcaption { margin-top:24px; font-size:42px; font-weight:600; letter-spacing:-.025em; color:var(--ink-gray-8) }
+#tree { position:absolute; inset:0; fill:none; stroke:var(--ink-violet-7); stroke-width:5; stroke-linecap:round }
+</style>
+<script>
+// The variants are small inbox prototypes. The lower row inherits the selected layout.
+const muted='var(--surface-gray-5)', ink='var(--ink-gray-7)', accent='var(--ink-violet-7)';
+const box=(x,y,w,h,fill=muted,r=5)=>`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}" fill="${fill}"/>`;
+const dot=(x,y,r,fill=muted)=>`<circle cx="${x}" cy="${y}" r="${r}" fill="${fill}"/>`;
+const repeat=(n,fn)=>Array.from({length:n},(_,i)=>fn(i)).join('');
+function inbox(i) {
+  const bar=repeat(3,j=>dot(25+j*17,23,5))+box(0,45,400,2,'var(--outline-gray-3)');
+  const nav=box(20,69,46,169,'var(--surface-gray-3)',10)
+    +repeat(4,j=>box(34,84+38*j,18,18,j===0?accent:muted));
+  const rows=(x,w,n,dy)=>repeat(n,j=>{
+    const y=74+dy*j;
+    return dot(x+12,y+10,11,j===0?accent:muted)+box(x+38,y+1,w*(j%2?.42:.54),8,ink)
+      +box(x+38,y+17,w*(j%2?.64:.73),6);
+  });
+  if(i===0) return bar+rows(22,145,4,43)+box(179,47,2,210,'var(--outline-gray-3)')
+    +box(204,75,118,12,ink)+repeat(4,j=>box(204,110+j*19,j===3?104:167,7))+box(204,202,67,25,accent,7);
+  if(i===2) return bar+repeat(3,j=>{
+    const x=20+j*124;
+    return box(x,70,69,10,ink)+repeat(j===1?1:2,k=>box(x,96+74*k,110,65,'var(--surface-gray-3)',9)
+        +box(x+12,110+74*k,80,7,muted)+box(x+12,127+74*k,52,7,muted)+dot(x+91,143+74*k,7,j===1?accent:ink));
+  });
+  const header=box(90,72,100,13,ink)+box(308,66,66,26,accent,8);
+  if(i===3) return bar+nav+header+box(82,103,296,42,'var(--surface-violet-6)',9)+`<g transform="translate(0,40)">${rows(94,278,3,43)}</g>`;
+  if(i===4) return bar+nav+header+repeat(2,j=>box(90+j*148,108,136,128,'var(--surface-gray-3)',12)
+     +dot(117+j*148,136,12,accent)+box(104+j*148,164,91,9,ink)+box(104+j*148,185,104,7)+box(104+j*148,201,60,7));
+  if(i===5) return bar+nav+header+repeat(3,j=>dot(120+j*110,167,23,j===2?accent:muted)
+    +box(92+j*110,210,56,8,ink)+(j===2?'':box(150+j*110,165,49,4,accent)
+    +`<path d="M190 157l10 10-10 10" fill="none" stroke="${accent}" stroke-width="4" stroke-linecap="round"/>`));
+  return bar+nav+header+`<g transform="translate(0,40)">${rows(94,278,3,43)}</g>`;
+}
+const figure=i=>`<figure><div class="window"><svg viewBox="0 0 400 260">${inbox(i)}</svg><div class="ring"></div></div>
+  ${i<3?'':`<figcaption>${['Section','Page','UX flow'][i-3]}</figcaption>`}</figure>`;
+panel.innerHTML=`
+<h1 id="heading"><span class="mark" id="count"><i class="stroke"></i><b>5</b><b>10</b><b>20</b></span><span>variations</span></h1>
+<svg id="tree" viewBox="0 0 1920 1080">
+  <path pathLength="1" d="M960 420V522"/>
+  <path pathLength="1" d="M960 522H512Q480 522 480 554V625"/>
+  <path pathLength="1" d="M960 522V625"/>
+  <path pathLength="1" d="M960 522H1408Q1440 522 1440 554V625"/>
+</svg>
+<div class="row" id="parents">${repeat(3,figure)}</div>
+<div class="row" id="children">${repeat(3,j=>figure(j+3))}</div>`;
+wipe();
+settle('#heading',.23);
+marker(.44,5.94);
+const all=s=>[...document.querySelectorAll(s)];
+const nums=all('#count b'), parents=all('#parents figure'), kids=all('#children figure');
+[.48,.92,1.94].forEach((at,i)=>{
+  if(i) tl.to(nums[i-1],{y:-29,opacity:0,duration:.14,ease:leave},at-.12);
+  tl.fromTo(nums[i],{y:24,opacity:0},{y:0,opacity:1,duration:.18,ease:enter},at);
+});
+tl.fromTo(parents,{y:36,scale:.92,opacity:0},{y:0,scale:1,opacity:1,duration:.65,stagger:.14,ease:spring},.74)
+  .to(parents[1].querySelector('.ring'),{opacity:1,duration:.2,ease:enter},3.67)
+  .to([parents[0],parents[2]],{opacity:.35,scale:.94,duration:.5,ease:enter},3.68)
+  .to(parents[1],{scale:1.06,duration:.55,ease:spring},3.68)
+  .to('#heading',{opacity:0,y:-50,duration:.42,ease:leave},6.04)
+  .to('#parents',{y:-317,duration:.84,ease:travel},6.21);
+const wires=all('#tree path');
+gsap.set(wires,{strokeDasharray:'1 1',strokeDashoffset:1});
+tl.to(wires[0],{strokeDashoffset:0,duration:.38,ease:'power2.in'},7.07)
+  .to(wires.slice(1),{strokeDashoffset:0,duration:.7,ease:'power2.out'},7.44)
+  .fromTo(kids,{y:-25,scale:.88,opacity:0},{y:0,scale:1,opacity:1,duration:.64,stagger:.15,ease:spring},8.18);
+[12.12,13.14,15.01].forEach((at,i)=>{
+  const ring=kids[i].querySelector('.ring'), label=kids[i].querySelector('figcaption');
+  tl.to(ring,{opacity:1,duration:.2,ease:enter},at)
+    .to(label,{color:'var(--ink-violet-8)',duration:.24,ease:enter},at);
+  if(i<2) tl.to(ring,{opacity:0,duration:.26,ease:enter},at+.79)
+    .to(label,{color:'var(--ink-gray-8)',duration:.26,ease:enter},at+.79);
+});
+</script>

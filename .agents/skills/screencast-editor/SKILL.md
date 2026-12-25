@@ -39,11 +39,11 @@ uv run python scripts/transcribe.py
 2. Identify:
    - Bad takes / false starts / `[DEAD_AIR]` pauses to cut.
    - **Layout switches per cut** (in dual-track mode):
-     - `"talking_head"` — hooks, stories, key insights, conclusions. Use **alternating punch-in / punch-out zoom (`1.00` ↔ `1.11`)** across consecutive talking-head jump cuts so cuts read as intentional shot-size changes rather than glitches.
-     - `"pip"` — live demos & walkthroughs using the **4:5 Frosted Glass Mat portrait card** (`280×350` inner portrait crop, `10px` live-blurred frosted mat, layered drop shadow, `bottom-left` corner by default for lead-room eyeline into the screen UI and clear of right-side controls). Also supports alternating `1.00` ↔ `1.11` zoom on consecutive PiP cuts.
+     - `"talking_head"` — hooks, stories, key insights, conclusions. Use straight cuts at the same scale by default. Reserve a zoom cut for a visibly abrupt jump, then hold that framing through nearby trims. Never alternate zoom by cut number.
+     - `"pip"` — live demos & walkthroughs using the **4:5 Frosted Glass Mat portrait card** (`280×350` inner portrait crop, `10px` live-blurred frosted mat, layered drop shadow, `bottom-left` corner by default for lead-room eyeline into the screen UI and clear of right-side controls). Keep the face crop fixed at `"zoom": 1.0` on both sides, including `"pip_right"`. Animate the whole card on entry and exit.
      - `"screen_only"` — dense terminal/code or full-width UI demos where even a corner portrait card would cover active widgets/variant pills.
      - `"split"` — side-by-side 68% screen / 32% camera.
-   - **Intro** (`edl.intro`) and **full-screen explainer inserts** (`edl.inserts`) at major concept transitions.
+   - **Graphics.** Follow the [HyperFrames graphics skill](../hyperframes-graphics/SKILL.md) for the Framework title, diagram, interlude, and URL treatments. Use `edl.intro` or `edl.inserts` for standalone cards. Use `edl.overlays` for a panel that wipes over ongoing footage while the narration continues.
    - **Transparent lower-third / callout overlays** (`edl.overlays`) anchored to exact spoken words (`anchor_word` + `reveal_sec: 0.35`).
    - **ElevenLabs SFX** cues (`sfx: {"prompt": "...", "duration_seconds": 1.0}`).
 3. Present a concise plain-English cut plan to the user for quick approval (unless asked to run straight through), then write `work/edl.json`.
@@ -59,6 +59,7 @@ uv run python scripts/thumbnails.py
 ```
 
 ### Step 5: Inspect & Deliver
+- Check the EDL for PiP zooms and full-screen zoom reversals within about ten seconds. Watch flagged joins at normal speed, remove rapid back-and-forth changes, and verify that the face stays the same size inside the PiP card.
 - Read `work/qc/qc_report.json` — verify `duration_match`, `loudness_target`, and `silent_action_guard` all pass.
 - Visually inspect boundary filmstrips (`work/qc/boundary_*.png`) and `output/thumbnail_qa.png`.
 - Deliver links to `output/final.mp4`, `output/timeline.fcpxml` (Resolve/FCP), `output/timeline_premiere.xml` (Premiere), and `output/thumbnail.png`.

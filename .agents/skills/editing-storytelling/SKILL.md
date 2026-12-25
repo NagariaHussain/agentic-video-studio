@@ -11,10 +11,9 @@ Load this skill when designing an edit plan (`work/edl.json`), reviewing pacing/
 
 ## 1. Hiding & Smoothing Cuts
 
-- **Punch-In / Punch-Out (Axial Cut):**
-  Instantly change camera scale right on a jump cut between consecutive same-layout shots (e.g., toggling `zoom` between `1.00` and `1.11–1.16` on `talking_head` or `pip`). Because the cut changes shot size along the camera axis (satisfying the perceptual principle behind the **30-degree rule**), the viewer's brain reads it as an intentional reframing or multi-cam switch rather than a glitchy jump cut.
-  - Reset cleanly to `1.00` whenever the layout itself changes (`talking_head` ↔ `pip` ↔ `screen_only`), since the layout switch already hides the cut.
-  - Keep `screen_only` at `1.00` unless intentionally zooming into a UI region.
+- **Full-screen talking head.** Default to straight cuts at the same framing. Watch the join at normal speed. Reserve a punch-in or punch-out for an obvious, distracting jump in posture or position. Hold the new framing through subsequent trims. Never alternate zoom automatically.
+  - Review the surrounding ten seconds. If the shot goes wide → tight → wide or the reverse in that span, remove the quick reversal. Keep only the change that helps the most abrupt cut. A layout switch already provides a visual change.
+- **PiP face camera.** Keep the same crop and `zoom: 1.0` across all PiP cuts, including mirrored right-side placements. Never punch in or out inside the card. You can still animate the whole card on entry and exit and zoom the screen independently to show UI details.
 - **Lead Room / Eyeline Placement & Flipped Right-Side PiP Pattern:**
   Position the talking-head PiP or split pane so the speaker's gaze looks **inward toward the screen UI**, never off the outer edge of the frame (e.g., if the speaker looks right toward their monitor, place PiP on the **bottom-left** so their eyes point into the content).
   - **PiP by Default (`screen_only` is the minority):** Keep PiP visible through the majority of screen demonstrations to maintain audience connection; switch to `screen_only` sparingly when dense UI requires full-canvas visibility (e.g., mobile preview / full-page details), then return to PiP.
@@ -31,7 +30,7 @@ Load this skill when designing an edit plan (`work/edl.json`), reviewing pacing/
 - **Cutting on Action (Match on Action):**
   Switch between talking-head and screen mid-motion—right as a click, scroll, modal open, or hand gesture occurs. Motion pulls the viewer's eye straight across the edit.
 - **Pattern Interrupts:**
-  Change *something* visually every ~15–45 seconds—alternate `talking_head` ↔ `pip` ↔ `screen_only`, punch in, insert an explainer card, or zoom into code. Resets attention and hides edits naturally.
+  When attention shifts, follow the subject with a layout change, an explainer card, or a closer view of the code. Avoid camera zooms just to vary the shot.
 - **Micro Crossfades & Room Tone:**
   Apply `15–30ms` audio edge fades at every cut (and keep consistent room tone) to eliminate digital clicks and harsh "vacuum" silence drops between sentences.
 
@@ -39,8 +38,9 @@ Load this skill when designing an edit plan (`work/edl.json`), reviewing pacing/
 
 ## 2. Guiding the Viewer's Eye (Screencasts & UI)
 
+- **Narrated graphics.** Follow the [Framework graphics language](../hyperframes-graphics/SKILL.md) for title slides and illustrations. When the speaker selects an option and explores it further, keep the selected item visible and build on it through the last spoken example. Return to the camera at the end of the thought.
 - **Slow Creep (Micro Push-In):**
-  Slowly animate scale from `100% → 105%` over `5–10s` during a key talking-head point to build subtle focus and momentum without a hard cut.
+  On a sustained full-screen talking-head shot, a gradual push from `100% → 105%` over `5–10s` can emphasize a key point. Hold the final framing through the next trim.
 - **Spotlight / Region Zoom-In:**
   Zoom smoothly into the exact button, terminal line, or diff being discussed instead of forcing viewers to squint at full-screen 1080p UI, then pull back out once the point lands.
 - **Dim & Highlight:**
@@ -77,7 +77,7 @@ Load this skill when designing an edit plan (`work/edl.json`), reviewing pacing/
 
 | Technique | How to Apply in `work/edl.json` / Pipeline |
 |---|---|
-| **Punch-in / Axial cut** | Alternate `"zoom": 1.0` ↔ `1.12` on consecutive `talking_head` cuts (`1.0` ↔ `1.11` on `pip`) |
+| **Camera framing** | Keep PiP at `"zoom": 1.0`. On `talking_head`, carry the same zoom through ordinary cuts and change it only to hide a distracting jump. |
 | **Lead room** | Match `brand.json` `pip.corner` (`bottom-left` when gaze points right) |
 | **Pattern interrupt** | Rotate `layout` (`talking_head`, `pip`, `screen_only`, `split`) every 15–45s |
 | **Speed-ramp** | Set `"speed": 1.5`–`2.0` on long `[SILENT_ACTION]` UI demos instead of cutting |

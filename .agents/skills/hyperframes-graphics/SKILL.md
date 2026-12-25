@@ -1,11 +1,30 @@
 ---
 name: hyperframes-graphics
-description: Author and render deterministic HTML/CSS/GSAP motion graphics (intros, full-screen explainer cards, and transparent alpha lower-thirds) using HeyGen HyperFrames v0.10+.
+description: Author and render deterministic HyperFrames motion graphics for screencasts, including Framework-style title slides, narrated diagrams, interludes, URL cards, and transparent overlays.
 ---
 
 # HyperFrames Motion Graphics Skill
 
 Use this skill (alongside the globally installed official `hyperframes` and `hyperframes-cli` skills) to create or customize intros, explainers, diagrams, and transparent overlays.
+
+## Build With Hussain graphics language
+
+Default to the “What’s New in Frappe Framework” style for screencast graphics unless the brief specifies another treatment. Keep thumbnail styling separate.
+
+- **Canvas.** Set `data-theme="dark"` on the composition even when the project theme is light. Use flat charcoal (`--surface-base`), near-white type (`--ink-gray-9`), and generous empty space. Skip gradients, glows, textures, grids, checkers, decorative badges, and pills.
+- **Type and copy.** Center one short line in InterVar 700. At 1920×1080 start at 128px, 1.05 line height, and −0.035em tracking. Shorten long titles before shrinking below 96px. Omit kickers, redundant subtitles, em dashes, and invented timing or status details.
+- **Feature titles.** Wipe the panel in from the left over 0.55s. Start the words at 0.2s with a critically damped spring and 0.05s stagger. Draw a slightly tilted marker behind the key phrase from left to right over 0.45s. Hold, retract the stroke, then wipe back left. Keep the area outside the panel transparent over footage.
+- **Color and links.** Use a single meaningful accent, usually Frappe violet (`--surface-violet-6`). For a product URL, show the plain address and mark only the product name using its verified logo color. In `sketch.frappe.io`, use Sketch’s `#4F4FE4` behind `sketch` and leave `.frappe.io` unmarked. Check text contrast over the stroke.
+- **Interludes.** Pair a short phrase with one animated Lucide icon on the left. For “Grab a coffee”, fill the cup and let the steam rise. Keep the rest of the frame still.
+- **Narrated diagrams.** Use muted gray surfaces and thin connecting lines. Preserve the viewer’s point of reference as the explanation develops. For variants, show three layouts, emphasize the selected one, move the row up, and branch from the selection into three alternatives. Time each emphasis to its spoken cue and keep the diagram through the final example.
+
+### References and reuse
+
+The original title and diagram are in `~/video_production/graphics/compositions/title-feature-highlighter.html` and `diagram-ff-shadow-dom.html`. See `~/video_production/graphics/TEMPLATES.md` for variations.
+
+This repo has offline examples in `graphics/astra/`. Adapt `slide.html` and replace `<!-- SCENE -->` with a scene fragment such as `sketch.html`, `coffee.html`, or `variants.html`, following `render.py`. Supply the assembled HTML as `html_path` in the EDL. The stock intro and explainer templates include extra decoration. Keep the reference files intact and retime the new scene to the current narration.
+
+Check the rendered entry, settled frame, and exit over the actual footage. Play the sequence at normal speed to catch mistimed highlights, clipped text, or a diagram that disappears before the speaker finishes.
 
 ## Core Conventions
 - **Frappe UI Design System (Offline):** `scripts/render_graphics.py` and `scripts/thumbnails.py` automatically copy `graphics/vendor/frappe-tokens.css` and `graphics/vendor/fonts/` (`Inter.var.woff2`, `Inter-Italic.var.woff2` from `frappe/frappe-ui`) into every composition folder. Always load `<link rel="stylesheet" href="./frappe-tokens.css" />` and use semantic CSS variables (`--surface-base`, `--surface-gray-1`, `--ink-gray-9`, `--ink-gray-6`, `--outline-gray-2`, `--surface-blue-2`, `--ink-blue-8`, `--radius-*`, `--shadow-*`) and `'InterVar'` (`420` regular, `600` semibold, `700` bold). Toggle light/dark via `brand.json`'s `"theme": "light" | "dark"`.

@@ -1,0 +1,13 @@
+<style>
+/* Match the background of the official Sketch mark. */
+#panel .stroke { background: #4F4FE4 }
+</style>
+<script>
+panel.innerHTML='<h1><span class="mark"><i class="stroke"></i><span class="word">sketch</span></span><span class="word">.frappe.io</span></h1>';
+wipe();
+settle('.word',.2);
+marker(.52,duration-1);
+tl.to([...document.querySelectorAll('.word')].reverse(),{
+  x:-48,scale:.97,opacity:0,filter:'blur(6px)',duration:.3,ease:leave,stagger:.05
+},duration-.74);
+</script>
