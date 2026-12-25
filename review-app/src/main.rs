@@ -60,6 +60,8 @@ actions!(
         CloseActiveTab,
         CopyAgentPrompt,
         ToggleThemeAction,
+        ToggleFullScreen,
+        ExitFullScreen,
         SelectTab1,
         SelectTab2,
         SelectTab3,
@@ -245,6 +247,7 @@ struct ReviewApp {
     theme_mode: ThemeMode,
     sidebar_tab: SidebarTab,
     expanded_resolved_ids: HashSet<i64>,
+    video_fullscreen: bool,
     cmd_held: bool,
     dev_mode: bool,
     last_db_version: i64,
@@ -259,6 +262,7 @@ impl ReviewApp {
         dev_mode: bool,
         seed_comment: Option<String>,
         seed_hover_sec: Option<f64>,
+        seed_fullscreen: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -370,6 +374,7 @@ impl ReviewApp {
             theme_mode: ThemeMode::Dark,
             sidebar_tab: SidebarTab::Feedback,
             expanded_resolved_ids: HashSet::new(),
+            video_fullscreen: seed_fullscreen,
             cmd_held: false,
             dev_mode,
             last_db_version,
@@ -518,6 +523,84 @@ impl ReviewApp {
         self.comment_input
             .update(cx, |input, cx| input.set_theme_mode(mode, cx));
         cx.notify();
+    }
+
+    fn toggle_full_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.video_fullscreen = !self.video_fullscreen;
+        if self.video_fullscreen != window.is_fullscreen() {
+            window.toggle_fullscreen();
+        }
+        self.flash_hud(
+            self.active_tab().is_playing,
+            if self.video_fullscreen {
+                "Full Screen (Esc / F to exit)"
+            } else {
+                "Exited Full Screen"
+            },
+        );
+        cx.notify();
+    }
+
+    fn exit_full_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.video_fullscreen {
+            self.video_fullscreen = false;
+            if window.is_fullscreen() {
+                window.toggle_fullscreen();
+            }
+            cx.notify();
+        }
+    }
+
+    fn render_fullscreen_icon(is_fs: bool, color: gpui::Rgba) -> impl IntoElement {
+        div().size(px(14.0)).child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let x0 = f32::from(bounds.origin.x) + 1.5;
+                    let y0 = f32::from(bounds.origin.y) + 1.5;
+                    let w = (f32::from(bounds.size.width) - 3.0).max(6.0);
+                    let h = (f32::from(bounds.size.height) - 3.0).max(6.0);
+                    let x1 = x0 + w;
+                    let y1 = y0 + h;
+                    let arm = 4.0f32;
+                    let t = 1.5f32;
+                    if !is_fs {
+                        // Four outward corner brackets (Enter Full Screen)
+                        // Top-left
+                        window.paint_quad(fill(Bounds::new(point(px(x0), px(y0)), size(px(arm), px(t))), color));
+                        window.paint_quad(fill(Bounds::new(point(px(x0), px(y0)), size(px(t), px(arm))), color));
+                        // Top-right
+                        window.paint_quad(fill(Bounds::new(point(px(x1 - arm), px(y0)), size(px(arm), px(t))), color));
+                        window.paint_quad(fill(Bounds::new(point(px(x1 - t), px(y0)), size(px(t), px(arm))), color));
+                        // Bottom-left
+                        window.paint_quad(fill(Bounds::new(point(px(x0), px(y1 - t)), size(px(arm), px(t))), color));
+                        window.paint_quad(fill(Bounds::new(point(px(x0), px(y1 - arm)), size(px(t), px(arm))), color));
+                        // Bottom-right
+                        window.paint_quad(fill(Bounds::new(point(px(x1 - arm), px(y1 - t)), size(px(arm), px(t))), color));
+                        window.paint_quad(fill(Bounds::new(point(px(x1 - t), px(y1 - arm)), size(px(t), px(arm))), color));
+                    } else {
+                        // Four inward corner brackets (Exit Full Screen)
+                        let ix0 = x0 + 3.0;
+                        let iy0 = y0 + 3.0;
+                        let ix1 = x1 - 3.0;
+                        let iy1 = y1 - 3.0;
+                        // Top-left inward
+                        window.paint_quad(fill(Bounds::new(point(px(x0), px(iy0)), size(px(3.0 + t), px(t))), color));
+                        window.paint_quad(fill(Bounds::new(point(px(ix0), px(y0)), size(px(t), px(3.0 + t))), color));
+                        // Top-right inward
+                        window.paint_quad(fill(Bounds::new(point(px(ix1 - t), px(iy0)), size(px(3.0 + t), px(t))), color));
+                        window.paint_quad(fill(Bounds::new(point(px(ix1 - t), px(y0)), size(px(t), px(3.0 + t))), color));
+                        // Bottom-left inward
+                        window.paint_quad(fill(Bounds::new(point(px(x0), px(iy1 - t)), size(px(3.0 + t), px(t))), color));
+                        window.paint_quad(fill(Bounds::new(point(px(ix0), px(iy1 - t)), size(px(t), px(3.0 + t))), color));
+                        // Bottom-right inward
+                        window.paint_quad(fill(Bounds::new(point(px(ix1 - t), px(iy1 - t)), size(px(3.0 + t), px(t))), color));
+                        window.paint_quad(fill(Bounds::new(point(px(ix1 - t), px(iy1 - t)), size(px(t), px(3.0 + t))), color));
+                    }
+                },
+            )
+            .size_full(),
+        )
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
@@ -850,6 +933,12 @@ impl ReviewApp {
     }
 
     fn begin_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.video_fullscreen {
+            self.video_fullscreen = false;
+            if window.is_fullscreen() {
+                window.toggle_fullscreen();
+            }
+        }
         {
             let tab = self.active_tab_mut();
             tab.pause();
@@ -1916,6 +2005,38 @@ impl ReviewApp {
                             .when(self.cmd_held, |el| {
                                 el.child(Self::kbd_badge("⌘/", false, &t))
                             }),
+                    )
+                    .child(
+                        div()
+                            .id("fullscreen-toggle-btn")
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .px_2p5()
+                            .py_1()
+                            .rounded_md()
+                            .bg(t.secondary)
+                            .hover(|s| s.bg(t.secondary_hover))
+                            .border_1()
+                            .border_color(t.border)
+                            .text_size(px(12.0))
+                            .text_color(t.secondary_foreground)
+                            .cursor(CursorStyle::PointingHand)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_full_screen(window, cx);
+                            }))
+                            .child(Self::render_fullscreen_icon(
+                                self.video_fullscreen,
+                                t.secondary_foreground,
+                            ))
+                            .child(if self.video_fullscreen {
+                                "Exit"
+                            } else {
+                                "Full Screen"
+                            })
+                            .when(self.cmd_held, |el| {
+                                el.child(Self::kbd_badge("F", false, &t))
+                            }),
                     ),
             )
     }
@@ -2701,6 +2822,12 @@ impl Render for ReviewApp {
             .on_action(cx.listener(|this, _: &ToggleThemeAction, _, cx| {
                 this.toggle_theme(cx);
             }))
+            .on_action(cx.listener(|this, _: &ToggleFullScreen, window, cx| {
+                this.toggle_full_screen(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ExitFullScreen, window, cx| {
+                this.exit_full_screen(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &SelectTab1, w, cx| this.switch_to_tab(0, w, cx)))
             .on_action(cx.listener(|this, _: &SelectTab2, w, cx| this.switch_to_tab(1, w, cx)))
             .on_action(cx.listener(|this, _: &SelectTab3, w, cx| this.switch_to_tab(2, w, cx)))
@@ -2714,21 +2841,23 @@ impl Render for ReviewApp {
                 this.persist_all_positions();
                 cx.quit();
             }))
-            .child(self.render_tab_bar(cx))
+            .when(!self.video_fullscreen, |el| {
+                el.child(self.render_tab_bar(cx))
+            })
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
                     .child(
-                        // Left: Video Stage + Scrubber + Transport + Composer
+                        // Left: Video Stage + Scrubber + Transport + Composer (or edge-to-edge Full Screen)
                         div()
                             .flex()
                             .flex_col()
                             .flex_1()
                             .min_w_0()
-                            .p_4()
-                            .gap_3()
+                            .when(!self.video_fullscreen, |el| el.p_4().gap_3())
+                            .when(self.video_fullscreen, |el| el.bg(rgb(0x000000)))
                             .child(
                                 div()
                                     .id("video-stage")
@@ -2736,11 +2865,11 @@ impl Render for ReviewApp {
                                     .flex_1()
                                     .min_h_0()
                                     .w_full()
-                                    .rounded_lg()
+                                    .when(!self.video_fullscreen, |el| {
+                                        el.rounded_lg().border_1().border_color(t.border)
+                                    })
                                     .overflow_hidden()
                                     .bg(rgb(0x000000))
-                                    .border_1()
-                                    .border_color(t.border)
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -2775,13 +2904,54 @@ impl Render for ReviewApp {
                                                 .into_any_element()
                                         }
                                     })
-                                    .child(self.render_play_pause_overlay()),
+                                    .child(self.render_play_pause_overlay())
+                                    .child(
+                                        div()
+                                            .id("stage-fullscreen-btn")
+                                            .absolute()
+                                            .bottom_3()
+                                            .right_3()
+                                            .p_2()
+                                            .rounded_md()
+                                            .bg(rgba(0x09090bcc))
+                                            .hover(|s| s.bg(rgba(0x18181bf0)))
+                                            .border_1()
+                                            .border_color(rgba(0xfafafa28))
+                                            .cursor(CursorStyle::PointingHand)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                this.toggle_full_screen(window, cx);
+                                            }))
+                                            .child(Self::render_fullscreen_icon(
+                                                self.video_fullscreen,
+                                                rgb(0xfafafa),
+                                            )),
+                                    ),
                             )
-                            .child(self.render_timeline_scrubber(cx))
-                            .child(self.render_transport_bar(cx))
-                            .child(self.render_composer(cx)),
+                            .when(!self.video_fullscreen, |el| {
+                                el.child(self.render_timeline_scrubber(cx))
+                                    .child(self.render_transport_bar(cx))
+                                    .child(self.render_composer(cx))
+                            })
+                            .when(self.video_fullscreen, |el| {
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_2()
+                                        .px_4()
+                                        .py_2p5()
+                                        .bg(t.background)
+                                        .border_t_1()
+                                        .border_color(t.border)
+                                        .child(self.render_timeline_scrubber(cx))
+                                        .child(self.render_transport_bar(cx)),
+                                )
+                            }),
                     )
-                    .child(self.render_sidebar(cx)),
+                    .when(!self.video_fullscreen, |el| {
+                        el.child(self.render_sidebar(cx))
+                    }),
             )
     }
 }
@@ -2792,6 +2962,7 @@ struct LaunchArgs {
     dev_mode: bool,
     seed_comment: Option<String>,
     seed_hover_sec: Option<f64>,
+    seed_fullscreen: bool,
 }
 
 fn parse_launch_args() -> LaunchArgs {
@@ -2807,11 +2978,13 @@ fn parse_launch_args() -> LaunchArgs {
     let mut dev_mode = false;
     let mut seed_comment: Option<String> = None;
     let mut seed_hover_sec: Option<f64> = None;
+    let mut seed_fullscreen = false;
     let mut positional_video: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--dev" | "--test" => dev_mode = true,
+            "--seed-fullscreen" => seed_fullscreen = true,
             "--seed-comment" => {
                 if let Some(val) = args.next() {
                     seed_comment = Some(val);
@@ -2836,6 +3009,7 @@ fn parse_launch_args() -> LaunchArgs {
         dev_mode,
         seed_comment,
         seed_hover_sec,
+        seed_fullscreen,
     }
 }
 
@@ -2910,6 +3084,7 @@ fn main() {
     let dev_mode = launch.dev_mode;
     let seed_comment = launch.seed_comment;
     let seed_hover_sec = launch.seed_hover_sec;
+    let seed_fullscreen = launch.seed_fullscreen;
 
     // In normal mode, if Studio Review is already running, open this video as a tab in the existing window and exit.
     // In --dev/--test mode, run completely isolated without touching the production socket or database.
@@ -2964,6 +3139,9 @@ fn main() {
             KeyBinding::new("c", StartComment, ws),
             KeyBinding::new("m", StartComment, ws),
             KeyBinding::new("enter", StartComment, ws),
+            KeyBinding::new("f", ToggleFullScreen, ws),
+            KeyBinding::new("escape", ExitFullScreen, ws),
+            KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
             KeyBinding::new("cmd-/", StartComment, None),
             KeyBinding::new("cmd-o", OpenVideoTab, None),
             KeyBinding::new("cmd-t", OpenVideoTab, None),
@@ -3013,7 +3191,11 @@ fn main() {
             },
             Menu {
                 name: "View".into(),
-                items: vec![MenuItem::action("Toggle Light / Dark Theme", ToggleThemeAction)],
+                items: vec![
+                    MenuItem::action("Toggle Full Screen (F)", ToggleFullScreen),
+                    MenuItem::separator(),
+                    MenuItem::action("Toggle Light / Dark Theme", ToggleThemeAction),
+                ],
             },
             Menu {
                 name: "Playback".into(),
@@ -3073,6 +3255,7 @@ fn main() {
                         dev_mode,
                         seed_init,
                         seed_hover_sec,
+                        seed_fullscreen,
                         window,
                         cx,
                     )
@@ -3115,7 +3298,7 @@ fn main() {
                                 move |window, cx| {
                                     cx.new(|cx| {
                                         ReviewApp::new(
-                                            root, new_video, dev_mode, None, None, window, cx,
+                                            root, new_video, dev_mode, None, None, false, window, cx,
                                         )
                                     })
                                 },
