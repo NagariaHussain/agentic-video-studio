@@ -6,6 +6,7 @@ mod text_input;
 mod theme;
 
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -243,6 +244,7 @@ struct ReviewApp {
     // UI state
     theme_mode: ThemeMode,
     sidebar_tab: SidebarTab,
+    expanded_resolved_ids: HashSet<i64>,
     cmd_held: bool,
     dev_mode: bool,
     last_db_version: i64,
@@ -367,6 +369,7 @@ impl ReviewApp {
             hover_frame: None,
             theme_mode: ThemeMode::Dark,
             sidebar_tab: SidebarTab::Feedback,
+            expanded_resolved_ids: HashSet::new(),
             cmd_held: false,
             dev_mode,
             last_db_version,
@@ -936,12 +939,21 @@ impl ReviewApp {
 
     fn toggle_resolved(&mut self, id: i64, cx: &mut Context<Self>) {
         let _ = self.db.toggle_resolved(id);
+        self.expanded_resolved_ids.remove(&id);
         self.refresh_db_lists();
+        cx.notify();
+    }
+
+    fn toggle_resolved_expanded(&mut self, id: i64, cx: &mut Context<Self>) {
+        if !self.expanded_resolved_ids.remove(&id) {
+            self.expanded_resolved_ids.insert(id);
+        }
         cx.notify();
     }
 
     fn delete_feedback(&mut self, id: i64, cx: &mut Context<Self>) {
         let _ = self.db.delete_feedback(id);
+        self.expanded_resolved_ids.remove(&id);
         self.refresh_db_lists();
         cx.notify();
     }
@@ -2086,7 +2098,18 @@ impl ReviewApp {
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme();
-        let fb_count = self.active_tab().feedback.len();
+        let fb_total = self.active_tab().feedback.len();
+        let fb_open = self
+            .active_tab()
+            .feedback
+            .iter()
+            .filter(|f| !f.resolved)
+            .count();
+        let notes_label = if fb_open < fb_total {
+            format!("Notes ({fb_open}/{fb_total})")
+        } else {
+            format!("Notes ({fb_total})")
+        };
         let vid_count = self.videos.len();
         let active_side = self.sidebar_tab;
 
@@ -2136,7 +2159,7 @@ impl ReviewApp {
                             .bg(t.muted)
                             .child(tab_btn(
                                 "tab-feedback",
-                                format!("Notes ({fb_count})"),
+                                notes_label,
                                 SidebarTab::Feedback,
                                 cx,
                             ))
@@ -2207,6 +2230,7 @@ impl ReviewApp {
                 let ts = item.timestamp_sec;
                 let item_id = item.id;
                 let resolved = item.resolved;
+                let is_expanded = !resolved || self.expanded_resolved_ids.contains(&item_id);
                 let time_label = match item.end_sec {
                     Some(en) if en > ts + 0.05 => {
                         format!("{} – {}", format_timecode(ts), format_timecode(en))
@@ -2219,6 +2243,113 @@ impl ReviewApp {
                     _ => String::new(),
                 };
 
+                // Collapsed compact row for acted-upon (resolved) comments at lighter opacity
+                if resolved && !is_expanded {
+                    let preview_one_line = {
+                        let clean: String = item
+                            .text
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        let chars: Vec<char> = clean.chars().collect();
+                        if chars.len() > 36 {
+                            format!("{}…", chars[..35].iter().collect::<String>())
+                        } else {
+                            clean
+                        }
+                    };
+                    return div()
+                        .id(("fb-card", idx))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .w_full()
+                        .min_w_0()
+                        .px_2p5()
+                        .py_1p5()
+                        .rounded_md()
+                        .bg(t.muted)
+                        .opacity(0.55)
+                        .hover(|s| s.opacity(0.88).bg(t.card_hover))
+                        .border_1()
+                        .border_color(t.border)
+                        .cursor(CursorStyle::PointingHand)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_resolved_expanded(item_id, cx);
+                            this.seek_to(ts, cx);
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_size(px(11.0))
+                                        .text_color(t.success)
+                                        .child("✓"),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px_1p5()
+                                        .py(px(1.0))
+                                        .rounded_sm()
+                                        .bg(t.secondary)
+                                        .text_size(px(10.0))
+                                        .text_color(t.muted_foreground)
+                                        .child(time_label),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_size(px(11.0))
+                                        .text_color(t.muted_foreground)
+                                        .child(preview_one_line),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .flex_shrink_0()
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .text_color(t.muted_foreground)
+                                        .child("▸"),
+                                )
+                                .child(
+                                    div()
+                                        .id(("fb-resolve", idx))
+                                        .px_1p5()
+                                        .py(px(1.0))
+                                        .rounded_sm()
+                                        .bg(t.background)
+                                        .hover(|s| s.bg(t.accent))
+                                        .border_1()
+                                        .border_color(t.border)
+                                        .text_size(px(10.0))
+                                        .text_color(t.muted_foreground)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.toggle_resolved(item_id, cx);
+                                        }))
+                                        .child("Reopen"),
+                                ),
+                        )
+                        .into_any_element();
+                }
+
                 div()
                     .id(("fb-card", idx))
                     .flex()
@@ -2229,7 +2360,14 @@ impl ReviewApp {
                     .p_3()
                     .rounded_lg()
                     .bg(if resolved { t.muted } else { t.card })
-                    .hover(|s| s.bg(t.card_hover))
+                    .opacity(if resolved { 0.72 } else { 1.0 })
+                    .hover(|s| {
+                        if resolved {
+                            s.opacity(0.95).bg(t.card_hover)
+                        } else {
+                            s.bg(t.card_hover)
+                        }
+                    })
                     .border_1()
                     .border_color(t.border)
                     .cursor(CursorStyle::PointingHand)
@@ -2247,6 +2385,14 @@ impl ReviewApp {
                                     .flex()
                                     .items_center()
                                     .gap_1p5()
+                                    .when(resolved, |row| {
+                                        row.child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .text_color(t.success)
+                                                .child("✓"),
+                                        )
+                                    })
                                     .child(
                                         div()
                                             .px_1p5()
@@ -2278,6 +2424,26 @@ impl ReviewApp {
                                     .flex()
                                     .items_center()
                                     .gap_1()
+                                    .when(resolved, |row| {
+                                        row.child(
+                                            div()
+                                                .id(("fb-collapse", idx))
+                                                .px_1p5()
+                                                .py_0p5()
+                                                .rounded_sm()
+                                                .bg(t.background)
+                                                .hover(|s| s.bg(t.accent))
+                                                .border_1()
+                                                .border_color(t.border)
+                                                .text_size(px(11.0))
+                                                .text_color(t.muted_foreground)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.toggle_resolved_expanded(item_id, cx);
+                                                }))
+                                                .child("▾"),
+                                        )
+                                    })
                                     .child(
                                         div()
                                             .id(("fb-resolve", idx))
@@ -2291,6 +2457,7 @@ impl ReviewApp {
                                             .text_size(px(11.0))
                                             .text_color(t.muted_foreground)
                                             .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
                                                 this.toggle_resolved(item_id, cx);
                                             }))
                                             .child(if resolved { "Reopen" } else { "Done" }),
@@ -2308,6 +2475,7 @@ impl ReviewApp {
                                             .text_size(px(11.0))
                                             .text_color(t.muted_foreground)
                                             .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
                                                 this.delete_feedback(item_id, cx);
                                             }))
                                             .child("×"),
@@ -2334,6 +2502,7 @@ impl ReviewApp {
                                 .child(meta),
                         )
                     })
+                    .into_any_element()
             }))
     }
 
