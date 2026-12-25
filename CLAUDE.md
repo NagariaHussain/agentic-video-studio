@@ -3,7 +3,9 @@
 This repository is an AI-agent video editing studio tailored for **screencasts + talking-head tutorials** (switching between talking head, screen + talking-head PiP, and screen-only, with HyperFrames intros/explainers/overlays, ElevenLabs transcription/isolation/SFX, NLE XML export, and thumbnails).
 
 ## Installed Project Skills
-Read the relevant skill before acting:
+Read the relevant skills before acting.
+
+- **Required for every video edit and revision.** Read and apply [editing-storytelling](.agents/skills/editing-storytelling/SKILL.md) for editorial decisions and review, including small fixes.
 - `.agents/skills/screencast-editor/SKILL.md` — End-to-end editing workflow, visual-motion silence guard, EDL schema, and QC gate.
 - `.agents/skills/hyperframes-graphics/SKILL.md` — HyperFrames HTML/GSAP intros, explainers, and transparent alpha overlays.
 - `.agents/skills/elevenlabs-audio/SKILL.md` — ElevenLabs Scribe ASR, Audio Isolation, SFX generation, and −14 LUFS mastering.
