@@ -1,0 +1,9 @@
+<script>
+panel.innerHTML='<h1><span class="mark"><i class="stroke"></i><span class="word">T3</span> <span class="word">Code</span></span></h1>';
+wipeBoth();
+settle('.word',.2);
+marker(.52,duration-.95);
+tl.to([...document.querySelectorAll('.word')].reverse(),{
+  x:-48,scale:.97,opacity:0,filter:'blur(6px)',duration:.3,ease:leave,stagger:.05
+},duration-.74);
+</script>

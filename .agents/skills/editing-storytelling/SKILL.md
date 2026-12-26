@@ -1,99 +1,96 @@
 ---
 name: editing-storytelling
-description: Use for every video edit, revision, and editorial review in this studio. Covers story continuity, dialogue cuts, screen demos, agent wait times, PiP framing, and playback review.
+description: Use for every video edit, revision, and editorial review in this studio. Covers prioritized storytelling, deduplication, dialogue micro-hygiene, cognitive-mode layout, proactive B-roll, framing, and playback review.
 ---
 
 # Video Editing & Storytelling Craft Skill
 
-**Required for every edit, including feedback fixes.** Apply these decisions when choosing takes and check them again in the rendered video. Use [screencast-editor](../screencast-editor/SKILL.md) for the EDL, silent-action guard, and versioned review workflow.
-
-## Before cutting, protect the story
-
-1. **Keep the reason for the demo.** For each substantial omission of speech, briefly summarize what would disappear in the edit notes. Check the discarded takes for a unique motivation, comparison, or discovery. Keep the shortest complete setup that explains the next action. The comparison with designing in Figma explains why the presenter wants an agent to generate multiple variants.
-2. **Keep transitions and promises.** Preserve short lines such as “We’ll come back to this when we build our own prototype” when they explain a detour. Check that the return survives the edit. If a new section opens with “this one” or “let’s go back”, make sure viewers know what it refers to.
-3. **Finish each thought.** Read the sentences on both sides of a join together. Keep both options in “either … or …”, the reason after “because”, and the explanation after a feature is named. A clean audio splice can still leave a sentence or idea unfinished.
-4. **Keep discoveries and judgment.** Trim repeated attempts while preserving the observation that prompted a closer look, what surprised the presenter, and why a result worked or failed.
-
-## Editing an agent walkthrough
-
-- Show the prompt and the start of execution. Keep meaningful progress, the usable result, and the presenter’s evaluation. Preserve steps the viewer needs to reproduce or understand the outcome.
-- Inspect screen activity during waits. Distinguish a real tool call or UI change from unrelated work, desktop swipes, and private windows. Cut incidental activity after review. If the narration matters, cover it with the presenter or a relevant view. Check app switches for brief exposures even during speech.
-- When a long wait would make completion feel instantaneous, signal the time skip with a short [interlude](../hyperframes-graphics/SKILL.md). A routine page load usually needs only a direct cut.
+**Required for every edit, including small feedback fixes.** Apply these priorities in order (P0 → P4) when building the first cut and when revising, then verify the rendered sequence in context. Use [screencast-editor](../screencast-editor/SKILL.md) for the EDL schema, silent-action review, rendering guardrails, and versioned QC workflow.
 
 ---
 
-## 1. Hiding & Smoothing Cuts
+## P0 — Story Continuity, Visual Truth & Whole-Video Deduplication
 
-- **Full-screen talking head.** Default to straight cuts at the same framing. Watch the join at normal speed. Reserve a punch-in or punch-out for an obvious, distracting jump in posture or position. Hold the new framing through subsequent trims. Never alternate zoom automatically.
-  - Review the surrounding ten seconds. If the shot goes wide → tight → wide or the reverse in that span, remove the quick reversal. Keep only the change that helps the most abrupt cut. A layout switch already provides a visual change.
-- **PiP face camera.** Keep the same crop and `zoom: 1.0` across all PiP cuts, including mirrored right-side placements. Never punch in or out inside the card. You can still animate the whole card on entry and exit and zoom the screen independently to show UI details.
-- **Lead Room / Eyeline Placement & Flipped Right-Side PiP Pattern:**
-  Position the talking-head PiP or split pane so the speaker's gaze looks **inward toward the screen UI**, never off the outer edge of the frame (e.g., if the speaker looks right toward their monitor, place PiP on the **bottom-left** so their eyes point into the content).
-  - **PiP by Default (`screen_only` is the minority):** Keep PiP visible through the majority of screen demonstrations to maintain audience connection; switch to `screen_only` sparingly when dense UI requires full-canvas visibility (e.g., mobile preview / full-page details), then return to PiP.
-  - **Check every app or view switch.** Look ahead to where the next prompt, pasted text, selection, or result will appear. If the card covers the left side, move it to the bottom-right and mirror only the camera with `hflip`. When both lower corners contain important text, try a clear upper corner. Keep the gaze inward and return to the default when clear.
-  - **Bring the presenter back.** During a read-aloud, keep the relevant text visible with PiP whenever it fits. Review long screen-only passages and restore the camera as soon as the dense interaction ends, even within the same demo.
-  - **Animated PiP Transitions:** Ease the PiP card smoothly in and out (fast `ease-out` entrance / exit, ~220–280ms) rather than hard-popping it in and out of existence.
-- **Dialogue cleanup.** Trim redundant “right?”, stray “yeah” or “yup”, and abandoned starts when the splice is clean. Shorten stalls after “because”, “and”, or “so” while keeping the continuation and a natural breath. Retain deliberate pauses and meaningful reactions.
-- **Separate audio from picture.** If useful screen action coincides with a bird call or throat noise during a speech-free interval, attenuate or mute just that interval with short fades. Preserve the action and listen for clipped speech or a sudden drop in room tone.
-- **Default Slow Fade-to-Black Outro:**
-  Always conclude the final cut with a slow, deliberate fade-to-black (1.2–1.5s video + audio fade-out) as the channel default outro.
-- **J-Cuts & L-Cuts (Split Edits):**
-  Offset audio and video boundaries by `0.3–0.6s` on major scene changes so cuts feel invisible:
-  - **J-Cut:** Start the *next* clip's audio slightly before the visual cuts (e.g., hear *"Let's look at the prototype"* on talking-head, cut to screen right on *"prototype"*).
-  - **L-Cut:** Let the *previous* clip's audio trail briefly over the new shot (great for lingering on a UI reaction or smile while entering the next beat).
-- **Click to result.** Show the click, then cut to the first usable state the presenter actually demonstrates. Skip blank frames, loading flashes, or a transient theme unless the transition itself teaches something. Let the last words carry over the result, or stay on the presenter during useful narration until the UI is ready.
-- **Pattern Interrupts:**
-  When attention shifts, follow the subject with a layout change, an explainer card, or a closer view of the code. Avoid camera zooms just to vary the shot.
-- **Micro Crossfades & Room Tone:**
-  Apply `15–30ms` audio edge fades at every cut (and keep consistent room tone) to eliminate digital clicks and harsh "vacuum" silence drops between sentences.
+Before micro-trimming, make the macro arc tight, truthful, and non-repetitive:
+
+1. **Keep the reason, judgment, and payoff.** For every substantial omission of speech, note what disappears in the edit notes. Check discarded takes for a unique motivation, comparison, or discovery. Keep the shortest complete setup that explains the next action, plus what surprised the presenter and why a result worked or failed.
+2. **Deduplicate repeated setup rituals across the whole video.** Scan the full outline before locking the EDL. If the same ritual happens twice (e.g., logging into Tailscale mid-setup and again during final machine approval), keep the instance with the richest narrative context and cut the redundant detour completely.
+3. **Skip ritual navigation and loading flashes (Click-to-Result).** Never make viewers watch URL typing, address-bar autocomplete, blank screens, or white browser load flashes—especially for sites that will be linked in the description. Land directly on the **first fully-painted frame** of the destination UI. If narration begins slightly (`<0.7s`) before the page finishes painting, hold that first clean painted frame underneath live audio/PiP rather than showing a load flash.
+4. **Enforce visual truth and clean joins.**
+   - Never keep a line promising something on screen (*"you will be able to see your machine"*) if the UI has not rendered it yet.
+   - Finish every thought: read the sentences on both sides of a join together (keep both halves of *"either… or…"*, the reason after *"because"*, and the explanation after a feature is named).
+   - After cutting a detour, remove orphaned transition bridges (*"Yeah, I was showing you something"*) and verify that any *"this one"* or *"let's go back"* still has a clear referent.
+5. **Handle agent waits intentionally.** Show the prompt, start of execution, meaningful progress, usable result, and evaluation. Inspect screen activity during waits to separate real progress from desktop swipes, private windows, or idle waiting. When skipping a long wait would make completion feel instantaneous, signal the time skip with a short [interlude](../hyperframes-graphics/SKILL.md); routine loads need only a direct cut.
 
 ---
 
-## 2. Guiding the Viewer's Eye (Screencasts & UI)
+## P1 — Dialogue Micro-Hygiene & Voice-Dictation Editing
 
-- **Show the subject as it is introduced.** Switch to the website, component, or control when the presenter starts demonstrating it. Keep it visible through the explanation and the resulting UI change.
-- **Narrated graphics.** Follow the [Framework graphics language](../hyperframes-graphics/SKILL.md) for title slides and illustrations. When the speaker selects an option and explores it further, keep the selected item visible and build on it through the last spoken example. Return to the camera at the end of the thought.
-- **Slow Creep (Micro Push-In):**
-  On a sustained full-screen talking-head shot, a gradual push from `100% → 105%` over `5–10s` can emphasize a key point. Hold the final framing through the next trim.
-- **Spotlight / Region Zoom-In:**
-  Zoom smoothly into the exact button, terminal line, or diff being discussed instead of forcing viewers to squint at full-screen 1080p UI, then pull back out once the point lands.
-- **Dim & Highlight:**
-  Darken (`30–50%` opacity) or subtly blur the surrounding screen while keeping one active panel or code block sharp so the viewer never hunts for where to look.
-- **Eased Speed-Ramps:**
-  Ramp smoothly into `1.5x–2.5x` during repetitive typing, file scrolling, or short agent waits—and return to `1.0x` right before the payoff appears. Never silently delete active screen demonstrations without inspecting them first.
-- **Eye-Trace Matching:**
-  When cutting between views, try to align the next focal point near where the viewer was already looking so their eyes don't dart across the frame.
-- **Clean Framing & Edge Cropping:**
-  Trim distracting outer desktop wallpaper borders (`16:9` browser crop or native `4:3` recording for a `74/26` bento split) and horizontally crop talking-head PiPs to compact `4:5` or `1:1` rectangles with crisp architectural corners (`r=6–14px` @ 1080p) and subtle frosted glass / shadow separation.
+Do not rely solely on a coarse `>1.15s` silence splitter. Sweep the transcript word-by-word:
+
+1. **Cut fumbles, fillers, and sub-second stalls.** Trim `"uh"`, `"um"`, excess `"right?"` / `"right"`, stray `"yeah"` / `"yup"`, repeated-word false starts (*"unlocks a lot, uh, unlocks a lot more"*), and sluggish `0.5–1.1s` mid-sentence stalls whenever the audio splice is clean without clipping adjacent words. Retain deliberate beats and meaningful reactions.
+2. **Voice-dictated prompts (e.g., Wispr Flow).** Dictating a prompt creates two distinct phases:
+   - *While speaking:* the screen is usually completely static—clean fillers, stutters, and thinking pauses aggressively (zero visual jump risk).
+   - *Paste & submit:* the `1.5–3.5s` silent delay while dictated text appears and submits—`1.5×–2.0×` speed-ramp it so viewers see the prompt land without dead air.
+3. **Separate productive screen action from thinking/hunting motion.** Pixel motion alone does not mean a moment should stay:
+   - *Productive UI progress* (typing real input, scrolling results, meaningful clicks) → keep at `1.0×` if short (`<3s`) or `1.5×–2.0×` speed-ramp.
+   - *Thinking / hunting motion* (mouse wandering after *"And then"*, clicking around hunting for a button, eye-shuffling waits, *"Nice. Cool."* pauses while deciding what to do next) → **cut**.
+4. **Separate audio from picture for stray noises.** If useful silent screen action (such as typing) contains mic bumps, clicks, throat noise, or room spikes (`> -40 dB`), ramp-mute just the noise window with `20–30ms` fades rather than cutting the visual action.
 
 ---
 
-## 3. Storytelling & Retention Structure
+## P2 — Cognitive-Mode Layout & Framing
 
-- **Result-First Cold Open (*In Medias Res*):**
-  Open with a `5–10s` glimpse of the finished prototype, demo, or biggest payoff *before* the channel intro. Earning curiosity upfront eliminates *"Hello everyone, welcome back..."* drop-off.
-- **Open Loops (Zeigarnik Effect):**
-  Tease an upcoming payoff early (*"In a minute I'll show how drawing one rectangle fixed all three layouts automatically"*) before resolving it later—keeps viewers invested through necessary setup beats.
-- **"But / Therefore" Pacing (Not "And Then"):**
-  Connect beats causally instead of running a flat feature checklist:
-  - Weak: *"First we look at Frappe UI, and then Sketch, and then MCP, and then a demo."*
-  - Strong: *"Normally you'd mock this in Figma, **but** agents can generate real code faster—**therefore** Frappe built Sketch..."*
-- **Listen without the picture.** Play the edited dialogue at normal speed. If a reference, transition, or conclusion feels unearned, check the omitted source before tightening further. Listen again to the rendered joins for missing syllables or stray words from adjacent takes.
-- **Earned Pauses (Dynamic Rhythm):**
-  Cut dead air aggressively during routine setup, but preserve a deliberate `0.4–0.7s` beat right after a key insight, reveal, or joke so the moment actually lands.
-- **The Music Drop:**
-  When using a subtle background bed, dropping music cleanly to silence right before a surprise or key takeaway creates instant emphasis—often stronger than any sound effect.
+Let **what the viewer needs to think about** drive the layout—not just whether an app window is open:
+
+1. **Match layout to cognitive mode:**
+   - **Active UI demonstration (`pip` by default):** Keep talking-head PiP on for the majority of live screen walkthroughs so viewers stay connected to the presenter.
+   - **Conceptual step-back on a static screen (`talking_head`):** Whenever the screen is static or waiting and the presenter shifts from *clicking UI* to *teaching a concept, sharing an opinion, comparing options, or delivering a takeaway*, cut out to full **`talking_head`**, then return to `pip` when live UI resumes.
+   - **Dense full-canvas UI (`screen_only` sparingly):** Drop PiP only when dense or full-width UI needs the entire canvas, and restore PiP as soon as the dense view ends.
+   - **Small focal UI region (smooth screen zoom):** When the active UI occupies a small fraction of the 1080p frame (e.g., a phone mirroring window, tight modal, or key control), ease smoothly into a crisp zoomed framing (cubic ease-in/out) so the viewer never squints, then ease back out when done.
+2. **PiP lead room, placement, and fixed scale:**
+   - Place the PiP card so the presenter's gaze leads **inward toward the screen UI** (e.g., `bottom-left` when looking right toward the monitor).
+   - Recheck the active UI after every app or view switch. If the `bottom-left` card covers a left sidebar, prompt box, or key panel, move PiP to `bottom-right` and mirror only the camera (`hflip`) to preserve inward gaze (or use an unobstructed upper corner if both lower corners are busy). Return to default once clear.
+   - Keep the face crop fixed at `zoom: 1.0` across all PiP cuts, including mirrored right-side placements. Never punch in or out inside the PiP card.
+   - Animate the whole PiP card smoothly on entry and exit (`~220–280ms` eased slide/fade), never hard-popping.
+3. **Full-screen `talking_head` camera discipline:**
+   - Default to straight cuts at the same framing (`zoom: 1.0`). Never alternate zoom automatically by cut number.
+   - Reserve a punch-in/punch-out only for an obvious, distracting posture jump, and hold that framing through nearby trims (avoid wide → tight → wide reversals within ~10s). An optional subtle slow push (`100% → 105%` over `5–10s`) is reserved only for a single long, uninterrupted monologue beat—never to mask frequent cuts.
+4. **Outro:** End every video with a slow **fade-to-black** (`1.2–1.5s` video + audio fade-out).
 
 ---
 
-## 4. Quick Mapping to This Studio Pipeline
+## P3 — Proactive Visual Proof & Forward-Mined B-Roll
 
-| Technique | How to Apply in `work/edl.json` / Pipeline |
+Do not wait for review comments to break up long talking-head or static-screen stretches. Proactively insert visual support on pass 1 whenever the speaker:
+
+1. **Explains a live workflow conceptually on `talking_head` → Forward-mined screen B-roll:** Pull `3–6s` of real full-screen footage from later in the same recording (e.g., switching models, tagging agents, running a tool) and overlay it silently over uninterrupted talking-head narration.
+2. **Cites a concrete proof or metric** (e.g., GitHub star count) → Clean high-DPI dark-mode UI screenshot with a smooth spotlight/bullseye zoom onto the exact number.
+3. **References a website or product** → Clean scrolling landing-page capture or Framework URL card.
+4. **Introduces an acronym or technical jargon** (e.g., `OOM`) → Short Framework acronym-expansion graphic (`OOM → Out Of Memory`).
+5. **Glances off-camera at notes or Excalidraw while explaining structure** → Replace the note-glancing stretch with a Framework title wipe or narrated diagram timed to each spoken example, keeping the diagram up through the final example before returning to camera.
+
+Follow [hyperframes-graphics](../hyperframes-graphics/SKILL.md) for all graphic styling and timing.
+
+---
+
+## P4 — Rhythm, Transitions & Playback Craft
+
+- **"But / Therefore" pacing:** Connect beats causally rather than as a flat *"and then… and then…"* list. Preserve brief earned pauses (`0.4–0.7s`) right after a punchline, reveal, or key insight so the moment lands.
+- **J-Cuts & L-Cuts:** Offset audio and video by `0.3–0.6s` on major scene shifts when it smooths the transition.
+- **Micro audio fades:** Apply `15–30ms` edge fades at every cut to prevent clicks and harsh vacuum drops.
+- **Eye-trace matching & clean framing:** Align consecutive focal points where possible and avoid leaving distracting outer desktop clutter uncropped.
+- **Listen without the picture:** Play edited joins at normal speed without watching video to catch unearned transitions, abrupt breaths, missing syllables, or stray words from neighboring takes.
+
+---
+
+## Quick Mapping to Pipeline Controls
+
+| Priority / Technique | How to Apply in `work/edl.json` & Renderer |
 |---|---|
-| **Camera framing** | Keep PiP at `"zoom": 1.0`. On `talking_head`, carry the same zoom through ordinary cuts and change it only to hide a distracting jump. |
-| **Lead room** | Match `brand.json` `pip.corner` (`bottom-left` when gaze points right) |
-| **Layout changes** | Follow the subject and restore PiP when the active UI is clear. |
-| **Speed-ramp** | Set `"speed": 1.5`–`2.0` on long `[SILENT_ACTION]` UI demos instead of cutting |
-| **Micro audio fades** | `brand.json` `audio.cut_fade_ms`: `15–30` |
-| **Dialogue** | Use the source transcript to set EDL boundaries. Check for clipped words and complete unwanted words at both edges. |
-| **Bento zero-crop capture** | Record screen in `4:3` (`1440×1080` @ 1× or `2880×2160` @ 2×) for `74/26`–`75/25` splits |
+| **P0 Deduplication & load flashes** | Drop duplicate setup beats; cut URL typing; use a short clean painted-frame hold if speech starts `<0.7s` before page paint |
+| **P1 Dialogue & dictation** | Set word-verified boundaries from `work/words.json`; cut `"uh"`/`"um"`/`"right?"`/fumbles; `1.5×–2.0×` speed-ramp paste/submit beats; ramp-mute `>-40 dB` non-speech spikes |
+| **P2 Cognitive-mode layout** | `pip` (default active UI), `pip_right` (mirrored when left UI active), `talking_head` (static-screen concepts/opinions), `screen_only` (sparingly), smooth eased screen zoom (small UI targets) |
+| **P2 Camera scale** | Keep PiP at `zoom: 1.0` always; keep `talking_head` at `zoom: 1.0` straight cuts by default |
+| **P3 Visual proof & B-roll** | Add `overlay_graphics` (Framework cards, UI proof zooms, acronym expansions, narrated diagrams) and `broll_clips` (forward-mined full-screen B-roll over continuous narration) |
+| **P4 Polish** | `15–30ms` audio cut fades (`brand.json`); `1.2–1.5s` fade-to-black outro |

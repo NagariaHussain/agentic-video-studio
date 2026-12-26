@@ -5,25 +5,25 @@ description: End-to-end AI agent workflow for editing real screencast + talking-
 
 # Screencast + Talking-Head Editor Skill
 
-Use this workflow for first cuts and revisions. **Always read and apply [editing-storytelling](../editing-storytelling/SKILL.md) before editing**, including when fixing a single review comment.
+Use this workflow for first cuts and revisions. **Always read and apply [editing-storytelling](../editing-storytelling/SKILL.md) (P0 → P4) before editing**, including when fixing a single review comment.
 
 ## Starting from review feedback
 
-- Identify the reviewed file by its full path and version. In BWH Review, match the video ID before pulling comments. Read ranges and attachments as well as point comments. Preserve the reviewed render and its matching EDL and timeline map.
-- Locate each note using that version’s timeline map, cut ID, and source time. Inspect the surrounding footage and transcript, including discarded takes when context is missing. Track the fix by source or cut ID as earlier edits shift output timestamps.
-- Reuse unchanged source analysis. Apply the relevant steps below to the revision and check the new render at its updated timestamps.
+- Identify the reviewed file by its full path and version. In BWH Review, match the video ID before pulling comments. Read ranges, annotations, and attachments as well as point comments. Preserve the reviewed render and its matching EDL and timeline map.
+- Locate each note using that version's timeline map, cut ID, and source time. Inspect the surrounding footage and transcript, including discarded takes when context is missing. Track each fix by source time or cut ID as earlier edits shift output timestamps.
+- Reuse unchanged source analysis and content-hashed segment caches when iterating so revisions render fast. Verify every fix in the new render at its updated timestamps.
 
 ## Golden Rules (Non-Negotiable)
-1. **Never count frames in your head.** Write `work/edl.json` using timestamps from `work/takes_packed.md` and `work/words.json`; let `scripts/assemble.py` do all frame math.
-2. **Visual-Activity Silence Guard (Anti-Skipped-Screen Rule):**
-   - `scripts/ingest.py` tests every silence window (`> 0.6s`) for pixel motion on the screen track and tags it as either `[DEAD_AIR]` or `[SILENT_ACTION]`.
-   - **NEVER blindly cut a `[SILENT_ACTION]` interval.** Always inspect its 3-panel preview strip (`work/silent_actions/action_*.png`) first.
-   - If the creator is typing, scrolling, clicking, or showing a UI update silently:
-     - Keep it at `speed: 1.0` if short (< 3s) or crucial, OR
-     - Keep it with a smooth speed-ramp (`speed: 1.5` to `2.0`) if it's a longer silent typing stretch.
-   - After inspection, omit only confirmed retakes, mistakes, irrelevant activity, or loading intervals that contain no necessary demo step. For mixed intervals preserve the click, meaningful action, and result. Record each intentional exclusion in `edl.allow_drop_silent_actions` and its reason in the edit notes.
-   - Carry reviewed exclusions and reasons into revisions only when the source, interval, and decision still match. Recheck changed intervals. Never copy a warning list into the allowlist to make QC pass.
-3. **Never trust "looks fine" — verify measurably.** Always run `scripts/verify_edit.py` and read `work/qc/qc_report.json` plus inspect the boundary filmstrip PNGs in `work/qc/`. Cap self-correction loops at 3 passes.
+
+1. **Never count frames in your head.** Write `work/edl.json` using timestamps from `work/takes_packed.md` and `work/words.json`; let the assembler handle all frame-aligned math.
+2. **Visual-Activity Silence Guard (Inspect Before Classifying):**
+   - `scripts/ingest.py` tests every silence window (`> 0.6s`) for screen pixel motion and tags it as `[DEAD_AIR]` or `[SILENT_ACTION]`.
+   - **NEVER blindly cut a `[SILENT_ACTION]` interval.** Always inspect its 3-panel preview strip (`work/silent_actions/action_*.png`) first, then classify it into one of three outcomes:
+     1. **Productive UI progress** (real typing, scrolling results, meaningful clicks, voice-dictation paste + submit) → keep at `speed: 1.0` if short (`< 3s`) or crucial, or speed-ramp (`speed: 1.5` to `2.0`).
+     2. **Thinking / hunting / idle motion** (mouse wandering, clicking around hunting for a button, eye-shuffling waits, browsing while deciding what to prompt next) → **cut**.
+     3. **Ritual navigation & loading flashes** (typing a URL linked below, address-bar autocomplete, blank/white page-load flashes, confirmed retakes, private windows) → **cut** and land cleanly on the first fully-painted frame of the result.
+   - Record every intentional exclusion in `edl.allow_drop_silent_actions` with its specific reason in edit notes. Carry reviewed exclusions into revisions only when the source interval and decision still match; never rubber-stamp a warning list to make QC pass.
+3. **Never trust "looks fine" — verify measurably and in motion.** Always run QC (`qc_report.json`), inspect boundary filmstrips + waveforms, and inspect **30fps transition tile strips** across PiP swaps and screen zooms. Cap self-correction loops at 3 passes.
 
 ## Step-by-Step Pipeline
 
@@ -41,22 +41,32 @@ uv run python scripts/transcribe.py
 - Uses ElevenLabs Scribe (`ELEVENLABS_API_KEY`) and caches by audio SHA-256.
 - Produces `work/words.json` and `work/takes_packed.md` (with `[SILENT_ACTION]` and `[DEAD_AIR]` tags interleaved chronologically).
 
-### Step 3: Editorial Plan & `work/edl.json`
-1. Read `work/takes_packed.md` and visually inspect every `work/silent_actions/*.png` strip.
-2. Identify:
-   - Bad takes / false starts / `[DEAD_AIR]` pauses to cut.
-   - **Layout switches per cut** (in dual-track mode):
-     - `"talking_head"` — hooks, stories, key insights, conclusions. Use straight cuts at the same scale by default. Reserve a zoom cut for a visibly abrupt jump, then hold that framing through nearby trims. Never alternate zoom by cut number.
-     - `"pip"` — live demos & walkthroughs using the **4:5 Frosted Glass Mat portrait card** (`280×350` inner portrait crop, `10px` live-blurred frosted mat, layered drop shadow, `bottom-left` corner by default for lead-room eyeline into the screen UI and clear of right-side controls). Keep the face crop fixed at `"zoom": 1.0` in every corner. Animate the whole card on entry and exit. Check the renderer’s placement controls before using per-cut overrides. The stock assembler reads `brand.json`’s `pip.corner`, while `pip_right` is specific to the Astra renderer.
-     - `"screen_only"` — dense terminal/code or full-width UI demos where even a corner portrait card would cover active widgets/variant pills.
-     - `"split"` — side-by-side 68% screen / 32% camera.
-   - **Graphics.** Follow the [HyperFrames graphics skill](../hyperframes-graphics/SKILL.md) for the Framework title, diagram, interlude, and URL treatments. Use `edl.intro` or `edl.inserts` for standalone cards. Use `edl.overlays` for a panel that wipes over ongoing footage while the narration continues.
-   - **Transparent lower-third / callout overlays** (`edl.overlays`) anchored to exact spoken words (`anchor_word` + `reveal_sec: 0.35`).
-   - **ElevenLabs SFX** cues (`sfx: {"prompt": "...", "duration_seconds": 1.0}`).
-3. Present a concise plain-English cut plan to the user for quick approval (unless asked to run straight through), then write `work/edl.json`.
-4. **Check both edges of every dialogue cut.** Compare frame-aligned source boundaries with the intended first and last words and their neighbors in `work/words.json`. Check independently for a boundary inside a word and for padding that includes an entire unwanted word from the adjacent take. Audition uncertain boundaries. Keep the source transcript intact.
+### Step 3: 4-Pass Editorial Plan & `work/edl.json`
+Read `work/takes_packed.md`, visually inspect all `work/silent_actions/*.png` strips, and build `work/edl.json` in priority order matching [editing-storytelling](../editing-storytelling/SKILL.md):
 
-### Step 4: Audio Cleanup, HyperFrames Graphics, Assembly, XML & QC
+1. **Pass 1 — Macro Story, Deduplication & Visual Truth (P0):**
+   - Drop bad takes, false starts, dead waits, **duplicate setup rituals** across the full video, and **ritual URL typing / load flashes** (land on the first painted frame; use a short frame hold if speech starts `<0.7s` early).
+   - Check that every spoken claim matches what is actually on screen and every join reads smoothly with no orphaned bridges.
+2. **Pass 2 — Cognitive-Mode Layout & Framing (P2):**
+   - `"pip"` — default for live demos (`280×350` inner 4:5 portrait crop, `10px` live-blurred frosted mat, drop shadow, `bottom-left` for inward eyeline). Keep face crop at `"zoom": 1.0` in every corner and animate card enter/exit smoothly.
+   - `"pip_right"` — mirrored `bottom-right` (`hflip`) whenever left-side chrome/sidebars are active (check renderer support; stock `assemble.py` reads `brand.json` `pip.corner`, while custom project renderers support per-cut `pip_right`).
+   - `"talking_head"` — intros, conclusions, AND **conceptual/opinion/comparison stretches while the screen is static or waiting**. Straight cuts (`zoom: 1.0`) by default; never alternate zoom automatically.
+   - `"screen_only"` — sparingly for dense full-canvas UI; restore PiP promptly when clear.
+   - `"split"` — side-by-side 68% screen / 32% camera when needed.
+   - **Smooth screen zoom** — cubic ease-in/out onto small UI regions (e.g., phone mirroring window) while keeping PiP at `zoom: 1.0`.
+3. **Pass 3 — Visual Proof, Graphics & Forward-Mined B-Roll (P3):**
+   - Follow [hyperframes-graphics](../hyperframes-graphics/SKILL.md) for Framework title wipes, acronym expansions, clean UI proof zooms, site scrolls, narrated diagrams, URL cards, and interludes.
+   - For conceptual workflow explanations on `talking_head`, mine `3–6s` of relevant full-screen B-roll from later in the screen recording over uninterrupted narration.
+   - Add ElevenLabs SFX cues only where purposeful.
+4. **Pass 4 — Micro-Dialogue Hygiene, Boundary Checks & Noise Sweep (P1):**
+   - Sweep `"uh"`, `"um"`, excess `"right?"`, repeated-word fumbles, and sluggish `0.5–1.1s` stalls—especially during static-screen voice-dictated prompts (tighten speech, `1.5×–2.0×` speed-ramp the paste/submit beat).
+   - **Enforce strict EDL invariants before rendering:**
+     - Zero overlapping frames between adjacent chronological cuts (prevents multi-frame rewind glitches on layout/PiP swaps).
+     - Zero mid-word clips and zero leaked neighbor words from adjacent takes at both edges of every cut.
+   - Scan speech-free typing windows for stray non-speech audio spikes (`> -40 dB`) and ramp-mute (`20–30ms`) just those noise ranges.
+5. Present a concise plain-English cut plan for approval (unless asked to run straight through), then write `work/edl.json`.
+
+### Step 4: Audio Cleanup, Graphics, Assembly, XML & QC
 ```bash
 uv run python scripts/audio_enhance.py
 uv run python scripts/render_graphics.py --quality looks
@@ -66,14 +76,22 @@ uv run python scripts/verify_edit.py
 uv run python scripts/thumbnails.py
 ```
 
+**FFmpeg Compositing Guardrails (for custom or project-specific assemblers):**
+- Always use `:format=rgb` on internal RGBA PiP overlay steps before applying `fade=alpha=1` (prevents YUV chroma-box artifacts during PiP entrances/exits).
+- Avoid unnecessary `-loop 1` streams on static PNG masks/mats; use single-frame PNG inputs (`eof_action=repeat`) and composite static PiP directly onto the screen stream to avoid `libavfilter` framesync deadlocks and speed up rendering.
+- Put an explicit subprocess timeout on per-segment FFmpeg calls and cache rendered segments by content hash so revisions re-render only changed cuts.
+
 ### Step 5: Inspect & Deliver
-- **Review the rendered file.** Listen to changed joins at normal speed, including the preceding and following sentences. Watch the frames around clicks, loads, app switches, and PiP moves for flashes, unexpected windows, or covered controls. Check long screen-only stretches for a missed camera return. The automated verifier does not check dialogue completeness or framing.
-- **Revisit each requested fix** in the new render and check the neighboring cuts for regressions. Track the original note, new time, and outcome. Report any unresolved items.
-- Check the EDL for PiP zooms and full-screen zoom reversals within about ten seconds. Watch flagged joins at normal speed, remove rapid back-and-forth changes, and verify that the face stays the same size inside the PiP card.
-- Read `work/qc/qc_report.json` and verify `duration_match`, `loudness_target`, and `silent_action_guard`. Compare flagged intervals with the prior version and report outstanding warnings even if the count is unchanged.
-- Visually inspect boundary filmstrips (`work/qc/boundary_*.png`) and `output/thumbnail_qa.png`.
-- **Keep versions together.** Save the render, EDL, timeline map, QC report, and exports for each revision. For BWH Review, pair `output/<project>/final_vN.mp4` with `work/<project>/edl_vN.json` and `work/<project>/timeline_map_vN.json`. Set the map’s `output_video` to the exact render path. The stock verifier reads `work/timeline_map.json` even with `--video` and `--edl`, so confirm it is using the matching map.
-- Deliver links to the actual MP4, Resolve/FCP and Premiere timelines, and thumbnail for the requested edit. When opening BWH Review, confirm the returned path and duration match the intended version.
+- **Review the rendered file in motion and audio:**
+  - Listen to changed joins at normal speed (including surrounding sentences) for clipped syllables, awkward breaths, or orphaned transitions.
+  - Inspect **30fps transition tile strips** across PiP swaps/fades and smooth screen zooms (single still frames miss frame-rewind and alpha-fade glitches).
+  - Watch around clicks, page loads, app switches, and PiP moves for load flashes, unexpected windows, or covered controls; check long `screen_only` stretches for missed camera returns.
+- **Revisit every requested fix** at its new output timestamp and check neighboring cuts for regressions. Track original note, new timestamp, and outcome; report any unresolved items.
+- **Read `qc_report.json`** and confirm `duration_match`, `loudness_target` (`-14.0 ± 2.5 LUFS`, true peak `<= -0.5 dBFS`), and `silent_action_guard` (`0` unexpected drops). Inspect `boundary_*.png` strips and `thumbnail_qa.png`.
+- **Keep versions & BWH Review metadata cleanly paired:**
+  - Preserve prior versions intact: pair `output/<project>/final_vN.mp4` with `work/<project>/edl_vN.json`, `work/<project>/timeline_map_vN.json`, `work/<project>/words_output.json`, QC report, and NLE XMLs (`timeline_vN.fcpxml` + `timeline_vN_premiere.xml`).
+  - In `timeline_map_vN.json`, emit **only** `"output_video"` (exact resolved render path)—never also `"video"`, which causes a duplicate-field serde error in BWH Review and hides the color-coded timeline.
+  - When opening in BWH Review, confirm the returned path and duration match the intended version. Deliver clickable links to the MP4, Resolve/FCP and Premiere XMLs, and thumbnail.
 
 ### Step 6: Archive the approved project
 

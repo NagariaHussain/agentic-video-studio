@@ -1,0 +1,76 @@
+<style>
+#tp-title { position:absolute; top:210px; font-size:112px; font-weight:700; letter-spacing:-.035em; display:flex; gap:.26em; align-items:center }
+#tp-title .stroke { background:var(--surface-violet-6) }
+.proj-row { position:absolute; top:470px; left:0; width:100%; display:flex; gap:110px; justify-content:center }
+.proj-card {
+  width:480px; padding:34px 38px; border-radius:22px; background:var(--surface-gray-2);
+  box-shadow:inset 0 0 0 2.5px var(--outline-gray-3);
+  display:flex; align-items:center; gap:26px; opacity:0;
+}
+.proj-card.active { box-shadow:inset 0 0 0 3px var(--ink-violet-7) }
+.proj-icon { width:58px; height:58px; flex:none; color:var(--ink-violet-7) }
+.proj-name { font-size:40px; font-weight:700; letter-spacing:-.025em; color:var(--ink-gray-9) }
+.proj-path { font-size:24px; font-weight:500; color:var(--ink-gray-6); margin-top:6px }
+#wires { position:absolute; inset:0; fill:none; stroke:var(--ink-violet-7); stroke-width:4.5; stroke-linecap:round }
+.threads-row { position:absolute; top:665px; left:0; width:100%; display:flex; gap:64px; justify-content:center }
+.thread-pill {
+  width:390px; padding:28px 32px; border-radius:20px; background:var(--surface-gray-2);
+  box-shadow:inset 0 0 0 2.5px var(--outline-gray-3); opacity:0;
+}
+.thread-top { display:flex; align-items:center; justify-content:space-between; margin-bottom:14px }
+.t-badge { font-size:21px; font-weight:600; padding:6px 14px; border-radius:999px; background:var(--surface-gray-3); color:var(--ink-gray-8) }
+.t-badge.done { background:#113825; color:#52d692 }
+.t-title { font-size:34px; font-weight:700; letter-spacing:-.02em; color:var(--ink-gray-9) }
+.t-sub { font-size:23px; font-weight:500; color:var(--ink-gray-6); margin-top:8px }
+</style>
+<script>
+// Timed to Hussain's speech starting at src=607.1s (duration 26.4s -> ends 633.5s):
+//  +0.0s (607.1s): "threads and projects."
+//  +5.5s (612.6s): "Frappe Helpdesk... one folder"
+//  +9.8s (616.9s): "Frappe Framework... one folder"
+// +13.0s (620.1s): "inside those you have chat threads" -> lift projects up, draw tree lines!
+// +16.1s (623.2s): "one feature"
+// +17.7s (624.8s): "one fix"
+// +19.5s (626.6s): "settle the threads... auto settles... merge the PR"
+const folderSvg=`<svg class="proj-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>`;
+panel.innerHTML=`
+<h1 id="tp-title"><span class="word">Threads</span> <span class="word">&amp;</span> <span class="mark"><i class="stroke"></i><span class="word">Projects</span></span></h1>
+<svg id="wires" viewBox="0 0 1920 1080">
+  <path pathLength="1" d="M665 375V510"/>
+  <path pathLength="1" d="M665 510H506Q474 510 474 542V665"/>
+  <path pathLength="1" d="M665 510H928Q960 510 960 542V665"/>
+  <path pathLength="1" d="M665 510H1414Q1446 510 1446 542V665"/>
+</svg>
+<div class="proj-row" id="projs">
+  <div class="proj-card" id="p-hd">${folderSvg}<div><div class="proj-name">Frappe Helpdesk</div><div class="proj-path">~/bench/apps/helpdesk</div></div></div>
+  <div class="proj-card" id="p-fw">${folderSvg}<div><div class="proj-name">Frappe Framework</div><div class="proj-path">~/bench/apps/frappe</div></div></div>
+</div>
+<div class="threads-row" id="threads">
+  <div class="thread-pill" id="t-feat"><div class="thread-top"><span class="t-badge">Thread 1</span></div><div class="t-title">One feature</div><div class="t-sub">Scoped chat &amp; PR</div></div>
+  <div class="thread-pill" id="t-fix"><div class="thread-top"><span class="t-badge">Thread 2</span></div><div class="t-title">One fix</div><div class="t-sub">Clean isolated diff</div></div>
+  <div class="thread-pill" id="t-settle"><div class="thread-top"><span class="t-badge done">PR Merged ✓</span></div><div class="t-title">Auto-settled</div><div class="t-sub">Archived automatically</div></div>
+</div>`;
+
+wipeBoth();
+settle('#tp-title .word', .22);
+marker(.50, 12.6);
+
+// Reveal Frappe Helpdesk & Frappe Framework right on spoken examples
+tl.fromTo('#p-hd',{y:34,scale:.93,opacity:0},{y:0,scale:1,opacity:1,duration:.65,ease:spring},5.6)
+  .fromTo('#p-fw',{y:34,scale:.93,opacity:0},{y:0,scale:1,opacity:1,duration:.65,ease:spring},9.9)
+  // At 12.8s ("inside those you have chat threads"), fade title & lift projects up, dim right project
+  .to('#tp-title',{opacity:0,y:-48,duration:.42,ease:leave},12.8)
+  .to('#projs',{y:-235,duration:.82,ease:travel},12.95)
+  .to('#p-fw',{opacity:.38,scale:.95,duration:.5,ease:enter},13.1)
+  .to('#p-hd',{scale:1.03,duration:.5,ease:spring},13.1);
+
+const wires=[...document.querySelectorAll('#wires path')];
+gsap.set(wires,{strokeDasharray:'1 1',strokeDashoffset:1});
+tl.to(wires[0],{strokeDashoffset:0,duration:.38,ease:'power2.in'},13.75)
+  .to(wires.slice(1),{strokeDashoffset:0,duration:.75,ease:'power2.out'},14.12)
+  .fromTo('#t-feat',{y:-22,scale:.9,opacity:0},{y:0,scale:1,opacity:1,duration:.6,ease:spring},15.9)
+  .fromTo('#t-fix',{y:-22,scale:.9,opacity:0},{y:0,scale:1,opacity:1,duration:.6,ease:spring},17.5)
+  .fromTo('#t-settle',{y:-22,scale:.9,opacity:0},{y:0,scale:1,opacity:1,duration:.65,ease:spring},19.6)
+  // Subtle emphasis when settling on PR merge
+  .to('#t-settle',{boxShadow:'inset 0 0 0 3px #43AC79',scale:1.04,duration:.45,ease:spring},22.8);
+</script>

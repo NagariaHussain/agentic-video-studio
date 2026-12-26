@@ -1,0 +1,42 @@
+<style>
+#oom-stage {
+  display:flex; align-items:baseline; justify-content:center;
+  font-size:132px; font-weight:700; letter-spacing:-.035em; line-height:1.05;
+  white-space:nowrap;
+}
+.oom-word { display:inline-flex; align-items:baseline; margin:0 0px; }
+.oom-init {
+  position:relative; display:inline-block; color:var(--ink-gray-9);
+  padding:0 .04em;
+}
+.oom-init .bg {
+  position:absolute; top:.40em; bottom:.02em; left:-.05em; right:-.05em;
+  border-radius:.14em .22em .18em .1em; background:var(--surface-violet-6);
+  z-index:-1; transform-origin:0% 50%; transform:rotate(-1.5deg) skewX(-8deg) scaleX(0);
+}
+.oom-rest {
+  display:inline-block; overflow:hidden; max-width:0px; opacity:0;
+  color:var(--ink-gray-8); vertical-align:baseline;
+}
+</style>
+<script>
+// Timed to src=2672.0..2676.0s (4.0s):
+// "OOM." (2672.36s = +0.36s) -> "OOM stands for out of memory" (2672.88..2674.58s = +0.88..+2.58s)
+panel.innerHTML=`
+<div id="oom-stage">
+  <span class="oom-word" id="w1"><span class="oom-init"><i class="bg"></i>O</span><span class="oom-rest" id="r1">ut</span></span>
+  <span class="oom-word" id="w2"><span class="oom-init"><i class="bg"></i>O</span><span class="oom-rest" id="r2">f</span></span>
+  <span class="oom-word" id="w3"><span class="oom-init"><i class="bg"></i>M</span><span class="oom-rest" id="r3">emory</span></span>
+</div>`;
+wipeBoth();
+settle('.oom-init', .18, .05);
+tl.to('.oom-init .bg',{scaleX:1,duration:.42,ease:enter,stagger:.05},.45)
+  // Expand OOM -> Out Of Memory smoothly right as he says "stands for out of memory"!
+  .to('.oom-word',{margin:'0 24px',duration:.70,ease:'power3.inOut'},1.10)
+  .to('#r1',{maxWidth:'220px',opacity:1,duration:.65,ease:'power3.out'},1.20)
+  .to('#r2',{maxWidth:'140px',opacity:1,duration:.65,ease:'power3.out'},1.38)
+  .to('#r3',{maxWidth:'520px',opacity:1,duration:.72,ease:'power3.out'},1.56)
+  // Retract highlight & exit cleanly
+  .to('.oom-init .bg',{scaleX:0,duration:.28,ease:leave,stagger:.03},duration-.95)
+  .to('#oom-stage',{x:-40,opacity:0,filter:'blur(6px)',duration:.30,ease:leave},duration-.74);
+</script>

@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="./frappe-tokens.css">
+<script src="./gsap.min.js"></script>
+<style>
+@font-face {font-family:"InterVar";font-weight:100 900;src:url("./fonts/Inter.var.woff2") format("woff2")}
+* { margin:0; box-sizing:border-box }
+html,body,#root,#panel { width:1920px; height:1080px; overflow:hidden }
+body { font-family:'InterVar',sans-serif; color:var(--ink-gray-9); background:transparent }
+#panel { position:relative; display:flex; align-items:center; justify-content:center; background:var(--surface-base) }
+h1 { font-size:128px; line-height:1.05; font-weight:700; letter-spacing:-.035em; white-space:nowrap }
+.word,.mark { position:relative; display:inline-block }
+.stroke { position:absolute; top:.4em; bottom:.02em; left:-.06em; right:-.06em;
+  border-radius:.14em .22em .18em .1em; background:var(--surface-violet-6) }
+#coffee { width:144px; height:144px; margin-right:42px }
+</style>
+</head>
+<body>
+<div id="root" data-composition-id="main" data-width="1920" data-height="1080" data-start="0" data-duration="__DURATION__" data-fps="30">
+  <div id="panel" class="clip" data-start="0" data-duration="__DURATION__" data-track-index="0"></div>
+</div>
+<script>
+const duration = __DURATION__;
+const panel = document.querySelector('#panel');
+const tl = gsap.timeline({paused:true});
+window.__timelines = {main:tl};
+
+function bezier(x1,y1,x2,y2) {
+  const c = (a,b,t) => 3*(1-t)**2*t*a + 3*(1-t)*t*t*b + t**3;
+  return x => {
+    let lo=0, hi=1, t=x;
+    for(let i=0;i<30;i++) {
+      t=(lo+hi)/2;
+      if(c(x1,x2,t)<x) lo=t; else hi=t;
+    }
+    return c(y1,y2,t);
+  };
+}
+const travel=bezier(.77,0,.175,1), enter=bezier(.23,1,.32,1), leave=bezier(.68,0,.77,0);
+const spring = p => p>=1 ? 1 : 1-(1+4*Math.PI*p)*Math.exp(-4*Math.PI*p);
+function settle(target, at, stagger=.05) {
+  tl.fromTo(target,{x:-48,scale:.97},{x:0,scale:1,duration:.8,ease:spring,stagger},at)
+    .fromTo(target,{opacity:0,filter:'blur(6px)'},{opacity:1,filter:'blur(0px)',duration:.3,ease:enter,stagger},at);
+}
+function wipe() {
+  tl.fromTo(panel,{clipPath:'inset(0% 100% 0% 0%)'},{clipPath:'inset(0% 0% 0% 0%)',duration:.55,ease:travel},0)
+    .to(panel,{clipPath:'inset(0% 100% 0% 0%)'},{clipPath:'inset(0% 100% 0% 0%)'},duration);
+}
+function wipeBoth() {
+  tl.fromTo(panel,{clipPath:'inset(0% 100% 0% 0%)'},{clipPath:'inset(0% 0% 0% 0%)',duration:.55,ease:travel},0)
+    .to(panel,{clipPath:'inset(0% 100% 0% 0%)',duration:.55,ease:travel},duration-.55);
+}
+function marker(at,out) {
+  gsap.set('.stroke',{transformOrigin:'0% 50%',rotation:-1.5,skewX:-8});
+  tl.fromTo('.stroke',{scaleX:0},{scaleX:1,duration:.45,ease:enter},at)
+    .to('.stroke',{scaleX:0,duration:.3,ease:leave},out);
+}
+</script>
+<!-- SCENE -->
+<script>tl.seek(0);</script>
+</body>
+</html>

@@ -1,0 +1,39 @@
+<style>
+#shot-wrap {
+  position:relative; width:1520px; height:950px; border-radius:20px; overflow:hidden;
+  box-shadow:0 36px 90px rgba(0,0,0,.65), 0 0 0 1.5px rgba(255,255,255,.10);
+  background:#0d1117;
+}
+#shot-stage {
+  position:relative; width:1520px; height:950px; transform-origin:0 0;
+}
+#shot-img {
+  display:block; width:1520px; height:950px; object-fit:cover;
+}
+#star-ring {
+  position:absolute; left:1284px; top:193px; width:124px; height:40px;
+  border-radius:10px; border:2.5px solid #8b6eff;
+  box-shadow:0 0 0 5px rgba(119,87,238,.28), 0 0 28px rgba(119,87,238,.55);
+  opacity:0; pointer-events:none;
+}
+</style>
+<script>
+// github_t3code.png is 1440x900 @2x scaled into 1520x950 (scale 1.0556x).
+// Star button sits near right ~88.5% x, ~22.4% y -> (1346, 213) in 1520x950.
+panel.innerHTML=`
+<div id="shot-wrap">
+  <div id="shot-stage">
+    <img id="shot-img" src="./github_t3code.png" alt="pingdotgg/t3code GitHub" />
+    <div id="star-ring"></div>
+  </div>
+</div>`;
+wipeBoth();
+tl.fromTo('#shot-wrap',{y:40,scale:.95,opacity:0},{y:0,scale:1,opacity:1,duration:.65,ease:spring},.22);
+// Smooth ease-in-out zoom right into the "Star 112k" area so it lands centered in the window!
+// Target point (1346, 213) at scale=2.75 -> translate so (1346*2.75 + tx = 760, 213*2.75 + ty = 475)
+// Clamp tx >= 1520 - 1520*2.75 = -2660, ty <= 0 -> tx=-2580 (keeps right edge crisp), ty=-110
+tl.to('#shot-stage',{scale:2.75,x:-2580,y:-110,duration:1.15,ease:'power3.inOut'},.75)
+  .to('#star-ring',{opacity:1,duration:.35,ease:enter},1.55)
+  .to('#star-ring',{opacity:0,duration:.25,ease:leave},duration-.95)
+  .to('#shot-wrap',{scale:.97,opacity:0,duration:.32,ease:leave},duration-.75);
+</script>
