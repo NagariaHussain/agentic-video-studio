@@ -19,6 +19,10 @@ static const NSUInteger kMaxThumbCacheEntries = 160;
 @property(nonatomic, assign) double cachedDuration;
 @property(nonatomic, assign) float desiredRate;
 @property(nonatomic, assign) BOOL isPlaying;
+@property(nonatomic, assign) BOOL didReachEnd;
+@property(nonatomic, assign) BOOL isSeekingToPlay;
+@property(nonatomic, assign) uint64_t seekPlayToken;
+@property(nonatomic, strong) id endObserver;
 
 // Timeline hover thumbnail preview state
 @property(nonatomic, strong) AVAssetImageGenerator *thumbGen;
@@ -34,6 +38,10 @@ static const NSUInteger kMaxThumbCacheEntries = 160;
 
 @implementation AVPWrapper
 - (void)dealloc {
+    if (_endObserver) {
+        [[NSNotificationCenter defaultCenter] removeObserver:_endObserver];
+        _endObserver = nil;
+    }
     if (_lastFrame) {
         CVPixelBufferRelease(_lastFrame);
         _lastFrame = NULL;
@@ -44,6 +52,14 @@ static const NSUInteger kMaxThumbCacheEntries = 160;
     }
 }
 @end
+
+static CVPixelBufferRef create_nv12_pixel_buffer_from_cgimage(CGImageRef cgImg, CIContext *ciCtx);
+
+double avp_duration(void *handle);
+double avp_current_time(void *handle);
+bool avp_is_at_end(void *handle);
+void avp_replay(void *handle);
+void avp_replay_with_rate(void *handle, float rate);
 
 static CVPixelBufferRef create_nv12_pixel_buffer_from_cgimage(CGImageRef cgImg, CIContext *ciCtx) {
     if (!cgImg || !ciCtx) return NULL;
@@ -109,6 +125,23 @@ void *avp_create(const char *path) {
         wrap.lastFrame = NULL;
         wrap.desiredRate = 1.0f;
         wrap.isPlaying = NO;
+        wrap.didReachEnd = NO;
+        wrap.isSeekingToPlay = NO;
+        wrap.seekPlayToken = 0;
+
+        __weak AVPWrapper *weakWrap = wrap;
+        wrap.endObserver = [[NSNotificationCenter defaultCenter]
+            addObserverForName:AVPlayerItemDidPlayToEndTimeNotification
+                        object:item
+                         queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(NSNotification *note) {
+                        (void)note;
+                        AVPWrapper *strongWrap = weakWrap;
+                        if (!strongWrap || strongWrap.destroyed) return;
+                        if (strongWrap.isSeekingToPlay) return;
+                        strongWrap.didReachEnd = YES;
+                        strongWrap.isPlaying = NO;
+                    }];
 
         wrap.thumbGen = thumbGen;
         wrap.ciContext = [CIContext contextWithOptions:@{
@@ -143,6 +176,8 @@ void avp_destroy(void *handle) {
         AVPWrapper *wrap = (__bridge_transfer AVPWrapper *)handle;
         @synchronized(wrap) {
             wrap.destroyed = YES;
+            wrap.seekPlayToken += 1;
+            wrap.isSeekingToPlay = NO;
             wrap.previewToken += 1;
             if (wrap.previewFrame) {
                 CVPixelBufferRelease(wrap.previewFrame);
@@ -150,6 +185,10 @@ void avp_destroy(void *handle) {
             }
             [wrap.thumbCache removeAllObjects];
             [wrap.thumbCacheOrder removeAllObjects];
+        }
+        if (wrap.endObserver) {
+            [[NSNotificationCenter defaultCenter] removeObserver:wrap.endObserver];
+            wrap.endObserver = nil;
         }
         [wrap.thumbGen cancelAllCGImageGeneration];
         [wrap.player pause];
@@ -165,10 +204,52 @@ void avp_destroy(void *handle) {
     }
 }
 
+void avp_replay_with_rate(void *handle, float rate) {
+    if (!handle) return;
+    @autoreleasepool {
+        AVPWrapper *wrap = (__bridge AVPWrapper *)handle;
+        if (rate < 0.25f) rate = 0.25f;
+        if (rate > 4.0f) rate = 4.0f;
+        wrap.desiredRate = rate;
+        wrap.didReachEnd = NO;
+        wrap.isPlaying = YES;
+        wrap.isSeekingToPlay = YES;
+        wrap.seekPlayToken += 1;
+        uint64_t token = wrap.seekPlayToken;
+        [wrap.player seekToTime:kCMTimeZero
+                toleranceBefore:kCMTimeZero
+                 toleranceAfter:kCMTimeZero
+              completionHandler:^(BOOL finished) {
+                  dispatch_async(dispatch_get_main_queue(), ^{
+                      if (wrap.destroyed || wrap.seekPlayToken != token) {
+                          return;
+                      }
+                      wrap.isSeekingToPlay = NO;
+                      if (finished && wrap.isPlaying) {
+                          wrap.player.rate = wrap.desiredRate;
+                      } else {
+                          wrap.isPlaying = NO;
+                      }
+                  });
+              }];
+    }
+}
+
+void avp_replay(void *handle) {
+    if (!handle) return;
+    AVPWrapper *wrap = (__bridge AVPWrapper *)handle;
+    avp_replay_with_rate(handle, wrap.desiredRate);
+}
+
 void avp_play(void *handle) {
     if (!handle) return;
     @autoreleasepool {
         AVPWrapper *wrap = (__bridge AVPWrapper *)handle;
+        if (avp_is_at_end(handle)) {
+            avp_replay(handle);
+            return;
+        }
+        wrap.didReachEnd = NO;
         wrap.isPlaying = YES;
         wrap.player.rate = wrap.desiredRate;
     }
@@ -178,6 +259,8 @@ void avp_pause(void *handle) {
     if (!handle) return;
     @autoreleasepool {
         AVPWrapper *wrap = (__bridge AVPWrapper *)handle;
+        wrap.seekPlayToken += 1;
+        wrap.isSeekingToPlay = NO;
         wrap.isPlaying = NO;
         [wrap.player pause];
     }
@@ -186,12 +269,37 @@ void avp_pause(void *handle) {
 bool avp_is_playing(void *handle) {
     if (!handle) return false;
     AVPWrapper *wrap = (__bridge AVPWrapper *)handle;
+    if (wrap.isSeekingToPlay && wrap.isPlaying) {
+        return true;
+    }
     return fabsf(wrap.player.rate) > 0.001f;
+}
+
+bool avp_is_at_end(void *handle) {
+    if (!handle) return false;
+    AVPWrapper *wrap = (__bridge AVPWrapper *)handle;
+    if (wrap.isSeekingToPlay || fabsf(wrap.player.rate) > 0.001f) {
+        return false;
+    }
+    if (wrap.didReachEnd) {
+        return true;
+    }
+    double dur = avp_duration(handle);
+    if (dur > 0.1) {
+        double cur = avp_current_time(handle);
+        if (cur >= dur - 0.015) {
+            return true;
+        }
+    }
+    return false;
 }
 
 float avp_current_rate(void *handle) {
     if (!handle) return 0.0f;
     AVPWrapper *wrap = (__bridge AVPWrapper *)handle;
+    if (wrap.isSeekingToPlay && wrap.isPlaying) {
+        return wrap.desiredRate;
+    }
     return wrap.player.rate;
 }
 
@@ -217,12 +325,20 @@ bool avp_shuttle(void *handle, float rate) {
                 return false;
             }
             if (rate < -4.0f) rate = -4.0f;
+            wrap.seekPlayToken += 1;
+            wrap.isSeekingToPlay = NO;
+            wrap.didReachEnd = NO;
             wrap.isPlaying = YES;
             wrap.player.rate = rate;
             return true;
         }
         if (rate < 0.25f) rate = 0.25f;
         if (rate > 4.0f) rate = 4.0f;
+        if (avp_is_at_end(handle)) {
+            avp_replay_with_rate(handle, rate);
+            return true;
+        }
+        wrap.didReachEnd = NO;
         wrap.desiredRate = rate;
         wrap.isPlaying = YES;
         wrap.player.rate = rate;
@@ -235,8 +351,20 @@ void avp_seek(void *handle, double seconds) {
     @autoreleasepool {
         AVPWrapper *wrap = (__bridge AVPWrapper *)handle;
         if (seconds < 0.0) seconds = 0.0;
-        if (wrap.cachedDuration > 0.0 && seconds > wrap.cachedDuration) {
-            seconds = wrap.cachedDuration;
+        double dur = avp_duration(handle);
+        if (dur > 0.0 && seconds > dur) {
+            seconds = dur;
+        }
+        wrap.seekPlayToken += 1;
+        wrap.isSeekingToPlay = NO;
+        if (dur > 0.1 && seconds >= dur - 0.015) {
+            wrap.didReachEnd = YES;
+            if (wrap.player.rate > 0.0f) {
+                wrap.isPlaying = NO;
+                [wrap.player pause];
+            }
+        } else {
+            wrap.didReachEnd = NO;
         }
         CMTime target = CMTimeMakeWithSeconds(seconds, 600);
         [wrap.player seekToTime:target
@@ -260,6 +388,9 @@ double avp_duration(void *handle) {
 double avp_current_time(void *handle) {
     if (!handle) return 0.0;
     AVPWrapper *wrap = (__bridge AVPWrapper *)handle;
+    if (wrap.isSeekingToPlay) {
+        return 0.0;
+    }
     CMTime t = [wrap.player currentTime];
     if (CMTIME_IS_NUMERIC(t)) {
         double sec = CMTimeGetSeconds(t);

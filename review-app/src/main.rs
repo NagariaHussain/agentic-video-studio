@@ -113,6 +113,13 @@ enum SidebarTab {
     Videos,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HudIcon {
+    Play,
+    Pause,
+    Replay,
+}
+
 struct VideoTab {
     video_id: i64,
     video_path: PathBuf,
@@ -122,6 +129,7 @@ struct VideoTab {
     current_time: f64,
     duration: f64,
     is_playing: bool,
+    is_at_end: bool,
     entries: Vec<TimelineEntry>,
     transcript: Vec<TranscriptCue>,
     feedback: Vec<FeedbackItem>,
@@ -179,6 +187,7 @@ impl VideoTab {
             current_time: restore_pos,
             duration: duration.max(1.0),
             is_playing: false,
+            is_at_end: false,
             entries,
             transcript,
             feedback,
@@ -241,7 +250,7 @@ struct ReviewApp {
 
     // Play/Pause / Shuttle HUD overlay state
     hud_until: Option<Instant>,
-    hud_playing: bool,
+    hud_icon: HudIcon,
     hud_label: Option<String>,
 
     // Timeline scrubbing, Shift+Drag range selection & hover frame preview state
@@ -264,6 +273,7 @@ struct ReviewApp {
     sidebar_tab: SidebarTab,
     expanded_resolved_ids: HashSet<i64>,
     video_fullscreen: bool,
+    entered_os_fullscreen: bool,
     cmd_held: bool,
     dev_mode: bool,
     last_db_version: i64,
@@ -281,6 +291,7 @@ impl ReviewApp {
         seed_fullscreen: bool,
         seed_rect: Option<AnnotationRect>,
         seed_attach: Option<PathBuf>,
+        seed_end: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -291,6 +302,16 @@ impl ReviewApp {
             ReviewDb::open(&project_root).expect("failed to open SQLite review database")
         };
         let mut first_tab = VideoTab::open(&project_root, &db, initial_video);
+        if seed_end {
+            let end_pos = first_tab.duration;
+            first_tab.pending_restore_sec = None;
+            first_tab.current_time = end_pos;
+            first_tab.is_playing = false;
+            first_tab.is_at_end = true;
+            if let Some(p) = &first_tab.player {
+                p.seek(end_pos);
+            }
+        }
         if let Some(r) = seed_rect {
             first_tab.pending_rect = Some(r);
         }
@@ -392,7 +413,7 @@ impl ReviewApp {
             selected_tag_idx: 0,
             copied_until: None,
             hud_until: None,
-            hud_playing: false,
+            hud_icon: HudIcon::Pause,
             hud_label: None,
             scrubber_bounds: Rc::new(Cell::new(Bounds::default())),
             is_scrubbing: false,
@@ -409,6 +430,7 @@ impl ReviewApp {
             sidebar_tab: SidebarTab::Feedback,
             expanded_resolved_ids: HashSet::new(),
             video_fullscreen: seed_fullscreen,
+            entered_os_fullscreen: false,
             cmd_held: false,
             dev_mode,
             last_db_version,
@@ -559,13 +581,38 @@ impl ReviewApp {
         cx.notify();
     }
 
-    fn toggle_full_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.video_fullscreen = !self.video_fullscreen;
-        if self.video_fullscreen != window.is_fullscreen() {
+    fn enter_video_fullscreen(&mut self, window: &mut Window) {
+        if self.video_fullscreen {
+            return;
+        }
+        self.video_fullscreen = true;
+        if !window.is_fullscreen() {
+            self.entered_os_fullscreen = true;
+            window.toggle_fullscreen();
+        } else {
+            self.entered_os_fullscreen = false;
+        }
+    }
+
+    fn exit_video_fullscreen(&mut self, window: &mut Window) {
+        if !self.video_fullscreen {
+            return;
+        }
+        self.video_fullscreen = false;
+        if self.entered_os_fullscreen && window.is_fullscreen() {
             window.toggle_fullscreen();
         }
+        self.entered_os_fullscreen = false;
+    }
+
+    fn toggle_full_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.video_fullscreen {
+            self.exit_video_fullscreen(window);
+        } else {
+            self.enter_video_fullscreen(window);
+        }
         self.flash_hud(
-            self.active_tab().is_playing,
+            self.active_tab_hud_icon(),
             if self.video_fullscreen {
                 "Full Screen (Esc / F to exit)"
             } else {
@@ -589,10 +636,7 @@ impl ReviewApp {
             return;
         }
         if self.video_fullscreen {
-            self.video_fullscreen = false;
-            if window.is_fullscreen() {
-                window.toggle_fullscreen();
-            }
+            self.exit_video_fullscreen(window);
             cx.notify();
         }
     }
@@ -626,12 +670,7 @@ impl ReviewApp {
     fn paste_clipboard_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dest = self.unique_attachment_path("png");
         if save_clipboard_image(&dest) {
-            if self.video_fullscreen {
-                self.video_fullscreen = false;
-                if window.is_fullscreen() {
-                    window.toggle_fullscreen();
-                }
-            }
+            self.exit_video_fullscreen(window);
             {
                 let tab = self.active_tab_mut();
                 tab.pause();
@@ -641,13 +680,13 @@ impl ReviewApp {
                 tab.pending_attachment = Some(dest);
             }
             self.sidebar_tab = SidebarTab::Feedback;
-            self.flash_hud(false, "Attached image from clipboard");
+            self.flash_hud(HudIcon::Pause, "Attached image from clipboard");
             let input_focus = self.comment_input.read(cx).focus_handle(cx);
             window.focus(&input_focus);
             cx.notify();
         } else {
             self.flash_hud(
-                self.active_tab().is_playing,
+                self.active_tab_hud_icon(),
                 "No image in clipboard (copy a screenshot first)",
             );
             cx.notify();
@@ -690,7 +729,7 @@ impl ReviewApp {
                                     tab.pending_attachment = Some(dest);
                                 }
                                 app.sidebar_tab = SidebarTab::Feedback;
-                                app.flash_hud(false, "Attached image");
+                                app.flash_hud(HudIcon::Pause, "Attached image");
                                 let input_focus = app.comment_input.read(cx).focus_handle(cx);
                                 window.focus(&input_focus);
                                 cx.notify();
@@ -714,7 +753,7 @@ impl ReviewApp {
             if tab.locked_start_sec.is_none() {
                 tab.locked_start_sec = Some(tab.current_time);
             }
-            self.flash_hud(false, "Box mode: drag on video (Esc to cancel)");
+            self.flash_hud(HudIcon::Pause, "Box mode: drag on video (Esc to cancel)");
         }
         cx.notify();
     }
@@ -773,21 +812,113 @@ impl ReviewApp {
             .filter(|r| r.is_meaningful());
         if let Some(rect) = meaningful {
             self.annotate_mode = false;
-            if self.video_fullscreen {
-                self.video_fullscreen = false;
-                if window.is_fullscreen() {
-                    window.toggle_fullscreen();
-                }
-            }
+            self.exit_video_fullscreen(window);
             self.sidebar_tab = SidebarTab::Feedback;
             let (px_x, px_y, px_w, px_h) = rect.px_1080p();
-            self.flash_hud(false, format!("Box {px_x},{px_y} ({px_w}×{px_h})"));
+            self.flash_hud(HudIcon::Pause, format!("Box {px_x},{px_y} ({px_w}×{px_h})"));
             let input_focus = self.comment_input.read(cx).focus_handle(cx);
             window.focus(&input_focus);
         } else {
             self.active_tab_mut().pending_rect = None;
         }
         cx.notify();
+    }
+
+    fn paint_playback_icon(
+        icon: HudIcon,
+        bounds: Bounds<Pixels>,
+        scale: f32,
+        color: gpui::Rgba,
+        window: &mut Window,
+    ) {
+        let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+        let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+
+        match icon {
+            HudIcon::Play => {
+                let mut builder = PathBuilder::fill();
+                builder.move_to(point(px(cx - 8.0 * scale), px(cy - 13.0 * scale)));
+                builder.line_to(point(px(cx + 14.0 * scale), px(cy)));
+                builder.line_to(point(px(cx - 8.0 * scale), px(cy + 13.0 * scale)));
+                builder.close();
+                if let Ok(path) = builder.build() {
+                    window.paint_path(path, color);
+                }
+            }
+            HudIcon::Pause => {
+                let bar_w = (6.5 * scale).max(2.0);
+                let bar_h = 24.0 * scale;
+                let half_h = bar_h * 0.5;
+                let offset = (10.0 * scale).max(bar_w + 1.0);
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(px(cx - offset), px(cy - half_h)),
+                        size(px(bar_w), px(bar_h)),
+                    ),
+                    color,
+                ));
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(px(cx + offset - bar_w), px(cy - half_h)),
+                        size(px(bar_w), px(bar_h)),
+                    ),
+                    color,
+                ));
+            }
+            HudIcon::Replay => {
+                let r = 12.0 * scale;
+                let cy_c = cy + 1.5 * scale;
+                let stroke_w = (2.8 * scale).max(1.5);
+                let segments = 32usize;
+                let start_angle = std::f32::consts::PI; // 9 o'clock
+                let end_angle = -std::f32::consts::FRAC_PI_2; // 12 o'clock
+                let mut arc = PathBuilder::stroke(px(stroke_w));
+                for i in 0..=segments {
+                    let frac = i as f32 / segments as f32;
+                    let a = start_angle + (end_angle - start_angle) * frac;
+                    let pt = point(px(cx + r * a.cos()), px(cy_c + r * a.sin()));
+                    if i == 0 {
+                        arc.move_to(pt);
+                    } else {
+                        arc.line_to(pt);
+                    }
+                }
+                if let Ok(path) = arc.build() {
+                    window.paint_path(path, color);
+                }
+
+                // Counter-clockwise arrowhead at 12 o'clock pointing left
+                let tip_y = cy_c - r;
+                let head_len = (6.2 * scale).max(2.6);
+                let head_back = (1.5 * scale).max(0.7);
+                let head_half_h = (5.0 * scale).max(2.2);
+                let mut arrow = PathBuilder::fill();
+                arrow.move_to(point(px(cx - head_len), px(tip_y)));
+                arrow.line_to(point(px(cx + head_back), px(tip_y - head_half_h)));
+                arrow.line_to(point(px(cx + head_back), px(tip_y + head_half_h)));
+                arrow.close();
+                if let Ok(path) = arrow.build() {
+                    window.paint_path(path, color);
+                }
+            }
+        }
+    }
+
+    fn render_playback_icon(
+        icon: HudIcon,
+        px_size: f32,
+        scale: f32,
+        color: gpui::Rgba,
+    ) -> impl IntoElement {
+        div().size(px(px_size)).child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    Self::paint_playback_icon(icon, bounds, scale, color, window);
+                },
+            )
+            .size_full(),
+        )
     }
 
     fn render_fullscreen_icon(is_fs: bool, color: gpui::Rgba) -> impl IntoElement {
@@ -866,6 +997,7 @@ impl ReviewApp {
             let tab = &mut self.tabs[self.active_tab_idx];
             if let Some(player) = &tab.player {
                 let playing = player.is_playing();
+                let at_end = !playing && player.is_at_end();
                 let d = player.duration();
                 if d > 0.1 && (d - tab.duration).abs() > 0.05 {
                     tab.duration = d;
@@ -882,6 +1014,7 @@ impl ReviewApp {
                         };
                         player.seek(clamped);
                         tab.current_time = clamped;
+                        tab.is_at_end = false;
                         tab.last_saved_pos = clamped;
                         tab.last_pos_save = now;
                         dirty = true;
@@ -890,6 +1023,10 @@ impl ReviewApp {
                 let t = player.current_time();
                 if playing != tab.is_playing {
                     tab.is_playing = playing;
+                    dirty = true;
+                }
+                if at_end != tab.is_at_end {
+                    tab.is_at_end = at_end;
                     dirty = true;
                 }
                 if tab.pending_restore_sec.is_none() && (t - tab.current_time).abs() > 0.015 {
@@ -961,37 +1098,87 @@ impl ReviewApp {
         }
     }
 
-    fn flash_hud(&mut self, playing: bool, label: impl Into<String>) {
-        self.hud_playing = playing;
+    fn active_tab_hud_icon(&self) -> HudIcon {
+        let tab = self.active_tab();
+        if tab.is_playing {
+            HudIcon::Play
+        } else if tab.is_at_end {
+            HudIcon::Replay
+        } else {
+            HudIcon::Pause
+        }
+    }
+
+    fn flash_hud(&mut self, icon: HudIcon, label: impl Into<String>) {
+        self.hud_icon = icon;
         self.hud_label = Some(label.into());
         self.hud_until = Some(Instant::now() + Duration::from_millis(750));
     }
 
     fn toggle_playback(&mut self, cx: &mut Context<Self>) {
-        let mut new_playing = None;
+        enum PlaybackAction {
+            Paused,
+            Played,
+            Replayed,
+        }
+
+        let mut action = None;
         let mut active_speed = 1.0f32;
-        if let Some(player) = &mut self.active_tab_mut().player {
-            if player.is_playing() {
-                player.pause();
-                new_playing = Some(false);
-            } else {
-                active_speed = player.rate();
-                player.play();
-                new_playing = Some(true);
+        {
+            let tab = self.active_tab_mut();
+            let was_at_end = tab.is_at_end;
+            if let Some(player) = &mut tab.player {
+                if player.is_playing() {
+                    player.pause();
+                    action = Some(PlaybackAction::Paused);
+                } else if was_at_end || player.is_at_end() {
+                    active_speed = player.rate();
+                    player.replay();
+                    action = Some(PlaybackAction::Replayed);
+                } else {
+                    active_speed = player.rate();
+                    player.play();
+                    action = Some(PlaybackAction::Played);
+                }
             }
         }
-        if let Some(playing) = new_playing {
-            self.active_tab_mut().is_playing = playing;
-            if playing {
-                self.active_tab_mut().active_view_rect = None;
-                self.annotate_mode = false;
-            }
-            let t = self.active_tab().current_time;
-            if playing {
-                self.flash_hud(true, format!("Playing {active_speed:.2}x · {}", format_timecode(t)));
-            } else {
-                self.persist_active_position();
-                self.flash_hud(false, format!("Paused · {}", format_timecode(t)));
+        if let Some(act) = action {
+            match act {
+                PlaybackAction::Replayed => {
+                    {
+                        let tab = self.active_tab_mut();
+                        tab.is_playing = true;
+                        tab.is_at_end = false;
+                        tab.current_time = 0.0;
+                        tab.pending_restore_sec = None;
+                        tab.active_view_rect = None;
+                    }
+                    self.annotate_mode = false;
+                    self.flash_hud(
+                        HudIcon::Replay,
+                        format!("Replaying {active_speed:.2}x · 00:00.0"),
+                    );
+                }
+                PlaybackAction::Played => {
+                    {
+                        let tab = self.active_tab_mut();
+                        tab.is_playing = true;
+                        tab.is_at_end = false;
+                        tab.active_view_rect = None;
+                    }
+                    self.annotate_mode = false;
+                    let t = self.active_tab().current_time;
+                    self.flash_hud(
+                        HudIcon::Play,
+                        format!("Playing {active_speed:.2}x · {}", format_timecode(t)),
+                    );
+                }
+                PlaybackAction::Paused => {
+                    self.active_tab_mut().is_playing = false;
+                    let t = self.active_tab().current_time;
+                    self.persist_active_position();
+                    self.flash_hud(HudIcon::Pause, format!("Paused · {}", format_timecode(t)));
+                }
             }
             cx.notify();
         }
@@ -1000,28 +1187,48 @@ impl ReviewApp {
     /// NLE L key: start forward playback at 1.0x, or step up 1.0x -> 1.5x -> 2.0x -> 3.0x -> 4.0x
     fn shuttle_forward(&mut self, cx: &mut Context<Self>) {
         let steps: &[f32] = &[1.0, 1.5, 2.0, 3.0, 4.0];
-        let next_rate = if let Some(player) = &mut self.active_tab_mut().player {
-            let cur = player.active_rate();
-            let target = if cur <= 0.05 {
-                1.0
+        let mut replayed = false;
+        let next_rate = {
+            let tab = self.active_tab_mut();
+            let was_at_end = tab.is_at_end;
+            if let Some(player) = &mut tab.player {
+                if was_at_end || player.is_at_end() {
+                    replayed = true;
+                    player.replay_with_rate(1.0);
+                    Some(1.0)
+                } else {
+                    let cur = player.active_rate();
+                    let target = if cur <= 0.05 {
+                        1.0
+                    } else {
+                        steps
+                            .iter()
+                            .copied()
+                            .find(|&r| r > cur + 0.05)
+                            .unwrap_or(4.0)
+                    };
+                    player.shuttle(target);
+                    Some(target)
+                }
             } else {
-                steps
-                    .iter()
-                    .copied()
-                    .find(|&r| r > cur + 0.05)
-                    .unwrap_or(4.0)
-            };
-            player.shuttle(target);
-            Some(target)
-        } else {
-            None
+                None
+            }
         };
         if let Some(r) = next_rate {
             let tab = self.active_tab_mut();
             tab.is_playing = true;
+            tab.is_at_end = false;
+            if replayed {
+                tab.current_time = 0.0;
+                tab.pending_restore_sec = None;
+            }
             tab.active_view_rect = None;
             self.annotate_mode = false;
-            self.flash_hud(true, format!("Forward {r:.1}x"));
+            if replayed {
+                self.flash_hud(HudIcon::Replay, format!("Replaying {r:.1}x"));
+            } else {
+                self.flash_hud(HudIcon::Play, format!("Forward {r:.1}x"));
+            }
             cx.notify();
         }
     }
@@ -1052,14 +1259,15 @@ impl ReviewApp {
             Some(Ok(r)) => {
                 let tab = self.active_tab_mut();
                 tab.is_playing = true;
+                tab.is_at_end = false;
                 tab.active_view_rect = None;
                 self.annotate_mode = false;
-                self.flash_hud(true, format!("Reverse {:.1}x", r.abs()));
+                self.flash_hud(HudIcon::Play, format!("Reverse {:.1}x", r.abs()));
                 cx.notify();
             }
             Some(Err(())) => {
                 self.seek_by(-5.0, cx);
-                self.flash_hud(false, "Jump -5s");
+                self.flash_hud(HudIcon::Pause, "Jump -5s");
                 cx.notify();
             }
             None => {}
@@ -1075,7 +1283,7 @@ impl ReviewApp {
         self.active_tab_mut().is_playing = false;
         self.persist_active_position();
         let t = self.active_tab().current_time;
-        self.flash_hud(false, format!("Paused · {}", format_timecode(t)));
+        self.flash_hud(HudIcon::Pause, format!("Paused · {}", format_timecode(t)));
         cx.notify();
     }
 
@@ -1101,8 +1309,7 @@ impl ReviewApp {
             None
         };
         if let Some(r) = new_rate {
-            let playing = self.active_tab().is_playing;
-            self.flash_hud(playing, format!("Speed {r}x"));
+            self.flash_hud(self.active_tab_hud_icon(), format!("Speed {r}x"));
             cx.notify();
         }
     }
@@ -1123,7 +1330,7 @@ impl ReviewApp {
                 }
             }
         }
-        self.flash_hud(self.active_tab().is_playing, format!("In @ {}", format_timecode(t)));
+        self.flash_hud(self.active_tab_hud_icon(), format!("In @ {}", format_timecode(t)));
         cx.notify();
     }
 
@@ -1145,7 +1352,7 @@ impl ReviewApp {
                 }
             }
         }
-        self.flash_hud(self.active_tab().is_playing, format!("Out @ {}", format_timecode(t)));
+        self.flash_hud(self.active_tab_hud_icon(), format!("Out @ {}", format_timecode(t)));
         cx.notify();
     }
 
@@ -1154,6 +1361,12 @@ impl ReviewApp {
         let clamped = target.clamp(0.0, tab.duration.max(0.0));
         tab.pending_restore_sec = None;
         tab.current_time = clamped;
+        if tab.duration > 0.1 && clamped >= tab.duration - 0.015 {
+            tab.is_playing = false;
+            tab.is_at_end = true;
+        } else {
+            tab.is_at_end = false;
+        }
         if let Some(player) = &tab.player {
             player.seek(clamped);
         }
@@ -1182,12 +1395,7 @@ impl ReviewApp {
     }
 
     fn begin_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.video_fullscreen {
-            self.video_fullscreen = false;
-            if window.is_fullscreen() {
-                window.toggle_fullscreen();
-            }
-        }
+        self.exit_video_fullscreen(window);
         {
             let tab = self.active_tab_mut();
             tab.pause();
@@ -1693,15 +1901,19 @@ impl ReviewApp {
         let show_paused = !tab.is_playing && !suppressing_paused;
         let show_transient = self.hud_until.is_some();
         let visible = show_paused || show_transient;
-        let draw_play_icon = if show_transient {
-            self.hud_playing
+        let overlay_icon = if show_transient {
+            self.hud_icon
+        } else if tab.is_at_end {
+            HudIcon::Replay
         } else {
-            true
+            HudIcon::Play
         };
         let status_text = if let Some(lbl) = &self.hud_label {
             lbl.clone()
         } else if tab.is_playing {
             format!("Playing · {}", format_timecode(tab.current_time))
+        } else if tab.is_at_end {
+            "Replay".to_string()
         } else {
             format!("Paused · {}", format_timecode(tab.current_time))
         };
@@ -1734,36 +1946,13 @@ impl ReviewApp {
                             canvas(
                                 |_, _, _| {},
                                 move |bounds, _, window, _| {
-                                    let cx = f32::from(bounds.origin.x)
-                                        + f32::from(bounds.size.width) * 0.5;
-                                    let cy = f32::from(bounds.origin.y)
-                                        + f32::from(bounds.size.height) * 0.5;
-
-                                    if draw_play_icon {
-                                        let mut builder = PathBuilder::fill();
-                                        builder.move_to(point(px(cx - 8.0), px(cy - 13.0)));
-                                        builder.line_to(point(px(cx + 14.0), px(cy)));
-                                        builder.line_to(point(px(cx - 8.0), px(cy + 13.0)));
-                                        builder.close();
-                                        if let Ok(path) = builder.build() {
-                                            window.paint_path(path, rgb(0xfafafa));
-                                        }
-                                    } else {
-                                        window.paint_quad(fill(
-                                            Bounds::new(
-                                                point(px(cx - 10.0), px(cy - 12.0)),
-                                                size(px(6.5), px(24.0)),
-                                            ),
-                                            rgb(0xfafafa),
-                                        ));
-                                        window.paint_quad(fill(
-                                            Bounds::new(
-                                                point(px(cx + 3.5), px(cy - 12.0)),
-                                                size(px(6.5), px(24.0)),
-                                            ),
-                                            rgb(0xfafafa),
-                                        ));
-                                    }
+                                    Self::paint_playback_icon(
+                                        overlay_icon,
+                                        bounds,
+                                        1.0,
+                                        rgb(0xfafafa),
+                                        window,
+                                    );
                                 },
                             )
                             .size_full(),
@@ -2305,9 +2494,19 @@ impl ReviewApp {
                     .flex()
                     .items_center()
                     .gap_1p5()
-                    .child(
+                    .child({
+                        let (btn_icon, btn_label) = if tab.is_playing {
+                            (HudIcon::Pause, "Pause")
+                        } else if tab.is_at_end {
+                            (HudIcon::Replay, "Replay")
+                        } else {
+                            (HudIcon::Play, "Play")
+                        };
                         div()
                             .id("play-pause-btn")
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
                             .px_3()
                             .py_1()
                             .rounded_md()
@@ -2317,8 +2516,14 @@ impl ReviewApp {
                             .text_color(t.primary_foreground)
                             .cursor(CursorStyle::PointingHand)
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_playback(cx)))
-                            .child(if tab.is_playing { "Pause" } else { "Play" }),
-                    )
+                            .child(Self::render_playback_icon(
+                                btn_icon,
+                                13.0,
+                                0.36,
+                                t.primary_foreground,
+                            ))
+                            .child(btn_label)
+                    })
                     .child(nav_btn("back-5s", "-5s", -5.0, cx))
                     .child(nav_btn("back-1s", "-1s", -1.0, cx))
                     .child(nav_btn("back-1f", "-1f", -1.0 / 30.0, cx))
@@ -2405,31 +2610,6 @@ impl ReviewApp {
                                 ),
                         )
                     })
-                    .child(
-                        div()
-                            .id("drop-comment-btn")
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .px_3()
-                            .py_1()
-                            .rounded_md()
-                            .bg(t.secondary)
-                            .hover(|s| s.bg(t.secondary_hover))
-                            .border_1()
-                            .border_color(t.border)
-                            .text_size(px(12.0))
-                            .text_color(t.secondary_foreground)
-                            .cursor(CursorStyle::PointingHand)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.begin_comment(window, cx);
-                            }))
-                            .child(div().size(px(7.0)).rounded_full().bg(t.warning))
-                            .child(format!("Comment @ {}", format_timecode(tab.current_time)))
-                            .when(self.cmd_held, |el| {
-                                el.child(Self::kbd_badge("⌘/", false, &t))
-                            }),
-                    )
                     .child(
                         div()
                             .id("fullscreen-toggle-btn")
@@ -3740,6 +3920,7 @@ struct LaunchArgs {
     seed_fullscreen: bool,
     seed_rect: Option<AnnotationRect>,
     seed_attach: Option<PathBuf>,
+    seed_end: bool,
 }
 
 fn parse_launch_args() -> LaunchArgs {
@@ -3758,12 +3939,14 @@ fn parse_launch_args() -> LaunchArgs {
     let mut seed_fullscreen = false;
     let mut seed_rect: Option<AnnotationRect> = None;
     let mut seed_attach: Option<PathBuf> = None;
+    let mut seed_end = false;
     let mut positional_video: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--dev" | "--test" => dev_mode = true,
             "--seed-fullscreen" => seed_fullscreen = true,
+            "--seed-end" => seed_end = true,
             "--seed-comment" => {
                 if let Some(val) = args.next() {
                     seed_comment = Some(val);
@@ -3812,6 +3995,7 @@ fn parse_launch_args() -> LaunchArgs {
         seed_fullscreen,
         seed_rect,
         seed_attach,
+        seed_end,
     }
 }
 
@@ -3889,6 +4073,7 @@ fn main() {
     let seed_fullscreen = launch.seed_fullscreen;
     let seed_rect = launch.seed_rect;
     let seed_attach = launch.seed_attach;
+    let seed_end = launch.seed_end;
 
     // In normal mode, if Studio Review is already running, open this video as a tab in the existing window and exit.
     // In --dev/--test mode, run completely isolated without touching the production socket or database.
@@ -4065,6 +4250,7 @@ fn main() {
                         seed_fullscreen,
                         seed_rect,
                         seed_attach_init,
+                        seed_end,
                         window,
                         cx,
                     )
@@ -4108,7 +4294,7 @@ fn main() {
                                     cx.new(|cx| {
                                         ReviewApp::new(
                                             root, new_video, dev_mode, None, None, false, None,
-                                            None, window, cx,
+                                            None, false, window, cx,
                                         )
                                     })
                                 },

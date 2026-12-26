@@ -11,8 +11,11 @@ unsafe extern "C" {
     fn avp_create(path: *const c_char) -> *mut c_void;
     fn avp_destroy(handle: *mut c_void);
     fn avp_play(handle: *mut c_void);
+    fn avp_replay(handle: *mut c_void);
+    fn avp_replay_with_rate(handle: *mut c_void, rate: f32);
     fn avp_pause(handle: *mut c_void);
     fn avp_is_playing(handle: *mut c_void) -> bool;
+    fn avp_is_at_end(handle: *mut c_void) -> bool;
     fn avp_current_rate(handle: *mut c_void) -> f32;
     fn avp_set_rate(handle: *mut c_void, rate: f32);
     fn avp_shuttle(handle: *mut c_void, rate: f32) -> bool;
@@ -57,6 +60,21 @@ impl VideoPlayer {
         }
     }
 
+    pub fn replay(&self) {
+        #[cfg(target_os = "macos")]
+        unsafe {
+            avp_replay(self.handle);
+        }
+    }
+
+    pub fn replay_with_rate(&mut self, rate: f32) {
+        self.rate = rate.clamp(0.25, 4.0);
+        #[cfg(target_os = "macos")]
+        unsafe {
+            avp_replay_with_rate(self.handle, self.rate);
+        }
+    }
+
     pub fn pause(&self) {
         #[cfg(target_os = "macos")]
         unsafe {
@@ -68,6 +86,15 @@ impl VideoPlayer {
         #[cfg(target_os = "macos")]
         unsafe {
             avp_is_playing(self.handle)
+        }
+        #[cfg(not(target_os = "macos"))]
+        false
+    }
+
+    pub fn is_at_end(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        unsafe {
+            avp_is_at_end(self.handle)
         }
         #[cfg(not(target_os = "macos"))]
         false
