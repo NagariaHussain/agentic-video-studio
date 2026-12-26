@@ -1,6 +1,6 @@
 ---
 name: screencast-editor
-description: End-to-end AI agent workflow for editing real screencast + talking-head videos (switching between talking head, PiP, and screen-only, with visual-motion silence protection, HyperFrames explainers, ElevenLabs audio, FCPXML export, and measured QC).
+description: End-to-end AI agent workflow for editing real screencast + talking-head videos (switching between talking head, PiP, and screen-only, with visual-motion silence protection, HyperFrames explainers, ElevenLabs audio, FCPXML export, measured QC, and archiving approved projects and Shorts).
 ---
 
 # Screencast + Talking-Head Editor Skill
@@ -74,3 +74,9 @@ uv run python scripts/thumbnails.py
 - Visually inspect boundary filmstrips (`work/qc/boundary_*.png`) and `output/thumbnail_qa.png`.
 - **Keep versions together.** Save the render, EDL, timeline map, QC report, and exports for each revision. For BWH Review, pair `output/<project>/final_vN.mp4` with `work/<project>/edl_vN.json` and `work/<project>/timeline_map_vN.json`. Set the map’s `output_video` to the exact render path. The stock verifier reads `work/timeline_map.json` even with `--video` and `--edl`, so confirm it is using the matching map.
 - Deliver links to the actual MP4, Resolve/FCP and Premiere timelines, and thumbnail for the requested edit. When opening BWH Review, confirm the returned path and duration match the intended version.
+
+### Step 6: Archive the approved project
+
+- **Always finish an approved project with a verified archive.** Keep working drafts in the studio during review. Once the deliverables are settled, prepare [the project selection file](references/archiving.md) at `work/archives/<slug>.json`. Match the exact approved long edit and each approved Short to its own EDL, map, QC, timelines, cover and captions. Check version names against review history. Include only this project's footage, assets, transcripts and drafts.
+- Run `uv run python scripts/archive_project.py <slug> --dry-run`, check the listed versions, warnings and space, then run it again without `--dry-run`. The permanent home is `~/Movies/Video Projects/YYYY-MM-<slug>/`. Keep clean publishing filenames in `01-final` and numbered `02-shorts` folders. Preserve originals, assets, editable media and feedback separately.
+- Confirm the archived videos probe correctly and every XML media URL resolves inside the archive. Link `project.md` and report missing items, draft copy and outstanding QC warnings. Keep original review paths and files intact. Archiving grants no permission to delete, overwrite or publish anything.

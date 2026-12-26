@@ -18,6 +18,7 @@ Quick command sequence once raw footage is in `input/`:
 7. `uv run python scripts/export_xml.py` (FCPXML 1.13 + Premiere xmeml v5)
 8. `uv run python scripts/verify_edit.py` (duration, `ebur128`, silent-action guard, cut-boundary filmstrip+waveform PNGs)
 9. `uv run python scripts/thumbnails.py` (sharp candidate sheet + 1280×720 thumbnail + 200px mobile safe-zone QA)
+10. **After project approval, archive the final edit and approved Shorts** with `uv run python scripts/archive_project.py <slug>`. Follow [screencast-editor, Step 6](.agents/skills/screencast-editor/SKILL.md) to select versions and verify the permanent library copy before any workspace cleanup.
 
 ## Composition & Framing Notes
 - **PiP Eyeline / Lead Room:** Always check which direction the speaker looks toward their screen in the camera track and place the PiP card on the side so their gaze leads **inward toward the UI**, never off the outer edge of the frame (e.g., if the speaker looks right toward their monitor, place the PiP on the **bottom-left**).
