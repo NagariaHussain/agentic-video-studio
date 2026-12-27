@@ -33,6 +33,11 @@ Deep research, live evaluations, Frappe UI Espresso 2.0 design tokens, Scarlet/C
 
 ![Visual Silence Guard Example](docs/previews/silent_action_strip.png)
 
+### 5. Nitpick, the Video Review App
+<img src="review-app/assets/nitpick.svg" width="64" alt="Nitpick logo">
+
+Nitpick is a native macOS app to review a cut, add notes on the timeline, and give them to an agent. See the **[Nitpick README](review-app/README.md)**.
+
 ---
 
 ## macOS (Apple Silicon) Quickstart
