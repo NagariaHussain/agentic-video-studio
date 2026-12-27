@@ -145,6 +145,54 @@ pub fn format_mmss(sec: f64) -> String {
     format!("{:02}:{:02}", sec / 60, sec % 60)
 }
 
+pub fn human_layout_label(layout: &str, kind: &str) -> String {
+    match layout {
+        "talking_head" => "Camera".to_string(),
+        "pip" => "PiP".to_string(),
+        "pip_right" => "PiP Right".to_string(),
+        "screen_only" => "Screen".to_string(),
+        "graphic_card" => "Graphic".to_string(),
+        "split" => "Split".to_string(),
+        "" => match kind {
+            "graphic" | "graphic_card" => "Graphic".to_string(),
+            "" => "Clip".to_string(),
+            other => other.replace('_', " "),
+        },
+        other => other.replace('_', " "),
+    }
+}
+
+pub fn human_clip_label(id: &str) -> String {
+    let trimmed = id.trim();
+    if let Some(num) = trimmed
+        .strip_prefix("cut_")
+        .or_else(|| trimmed.strip_prefix('c'))
+        .and_then(|s| s.parse::<u32>().ok())
+    {
+        format!("Clip {num}")
+    } else if trimmed.is_empty() {
+        String::new()
+    } else {
+        trimmed.replace('_', " ")
+    }
+}
+
+pub fn format_compact_path(path: &Path) -> String {
+    let file = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("video.mp4");
+    if let Some(parent) = path
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+    {
+        format!("{parent}/{file}")
+    } else {
+        file.to_string()
+    }
+}
+
 pub fn is_same_file(a: &Path, b: &Path) -> bool {
     match (fs::canonicalize(a), fs::canonicalize(b)) {
         (Ok(ca), Ok(cb)) => ca == cb,

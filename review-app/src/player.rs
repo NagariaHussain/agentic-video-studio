@@ -27,6 +27,7 @@ unsafe extern "C" {
     fn avp_copy_preview_frame(handle: *mut c_void) -> *mut c_void;
     fn avp_has_clipboard_image() -> bool;
     fn avp_save_clipboard_image(dest_png_path: *const c_char) -> bool;
+    fn avp_prefers_reduced_motion() -> bool;
 }
 
 pub struct VideoPlayer {
@@ -238,4 +239,13 @@ pub fn save_clipboard_image(dest_png: &Path) -> bool {
         let _ = dest_png;
         false
     }
+}
+
+pub fn prefers_reduced_motion() -> bool {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        avp_prefers_reduced_motion()
+    }
+    #[cfg(not(target_os = "macos"))]
+    false
 }

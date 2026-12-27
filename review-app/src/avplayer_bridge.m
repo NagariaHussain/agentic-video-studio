@@ -577,3 +577,9 @@ bool avp_save_clipboard_image(const char *dest_png_path) {
         return [png writeToFile:nsPath atomically:YES];
     }
 }
+
+bool avp_prefers_reduced_motion(void) {
+    @autoreleasepool {
+        return [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion];
+    }
+}

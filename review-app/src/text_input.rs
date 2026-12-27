@@ -87,6 +87,7 @@ pub struct TextInput {
     content: SharedString,
     placeholder: SharedString,
     theme_mode: ThemeMode,
+    compact: bool,
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
@@ -105,6 +106,7 @@ impl TextInput {
             content: "".into(),
             placeholder: placeholder.into(),
             theme_mode: ThemeMode::Dark,
+            compact: false,
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -117,6 +119,15 @@ impl TextInput {
 
     pub fn set_theme_mode(&mut self, mode: ThemeMode, cx: &mut Context<Self>) {
         self.theme_mode = mode;
+        cx.notify();
+    }
+
+    pub fn set_compact(&mut self, compact: bool) {
+        self.compact = compact;
+    }
+
+    pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.placeholder = placeholder.into();
         cx.notify();
     }
 
@@ -936,16 +947,16 @@ impl Render for TextInput {
         div()
             .w_full()
             .min_w_0()
-            .min_h(px(36.0))
-            .px_3()
-            .py_1p5()
+            .min_h(px(if self.compact { 28.0 } else { 36.0 }))
+            .px(px(if self.compact { 8.0 } else { 12.0 }))
+            .py(px(if self.compact { 4.0 } else { 6.0 }))
             .rounded_md()
             .bg(t.input_bg)
             .border_1()
-            .border_color(if is_focused { t.ring } else { t.input_border })
+            .border_color(if is_focused { t.focus_accent } else { t.input_border })
             .text_color(t.foreground)
-            .text_size(px(13.0))
-            .line_height(px(20.0))
+            .text_size(px(if self.compact { 12.0 } else { 13.0 }))
+            .line_height(px(if self.compact { 18.0 } else { 20.0 }))
             .key_context("TextInput")
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
