@@ -13,7 +13,7 @@ use crate::model::{
 };
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
-const SERVER_NAME: &str = "bwh-review";
+const SERVER_NAME: &str = "nitpick";
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub struct McpConfig {
@@ -74,7 +74,7 @@ pub fn run_stdio_server(cfg: McpConfig) -> io::Result<()> {
                             "name": SERVER_NAME,
                             "version": SERVER_VERSION
                         },
-                        "instructions": "BWH Review MCP server. Pull timestamped video review comments stored by the BWH Review desktop app in SQLite (work/review.db), resolve comments after applying edits, add agent notes, or open a rendered video in a BWH Review tab."
+                        "instructions": "Nitpick MCP server. Pull timestamped video review comments stored by the Nitpick desktop app in SQLite (work/review.db), resolve comments after applying edits, add agent notes, or open a rendered video in a Nitpick tab."
                     }
                 })
             }
@@ -140,7 +140,7 @@ fn tool_definitions() -> Value {
     json!([
         {
             "name": "list_videos",
-            "description": "List all videos tracked in BWH Review's SQLite database, ordered by most recently opened, with open/total comment counts, duration, and saved playhead position.",
+            "description": "List all videos tracked in Nitpick's SQLite database, ordered by most recently opened, with open/total comment counts, duration, and saved playhead position.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -149,7 +149,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "get_comments",
-            "description": "Pull timestamped review comments for a video from BWH Review. Defaults to the most recently opened video and open (unresolved) comments.",
+            "description": "Pull timestamped review comments for a video from Nitpick. Defaults to the most recently opened video and open (unresolved) comments.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -176,7 +176,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "get_review_prompt",
-            "description": "Return the formatted Markdown edit-feedback prompt for a video's open comments (identical to the 'Copy Prompt' button in BWH Review).",
+            "description": "Return the formatted Markdown edit-feedback prompt for a video's open comments (identical to the 'Copy Prompt' button in Nitpick).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -188,7 +188,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "resolve_comments",
-            "description": "Mark one or more review comments as resolved (or reopen them with resolved=false). The running BWH Review app reflects changes automatically.",
+            "description": "Mark one or more review comments as resolved (or reopen them with resolved=false). The running Nitpick app reflects changes automatically.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -208,7 +208,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "add_comment",
-            "description": "Add a timestamped comment or marker to a video in BWH Review (automatically resolves cut_id/layout/source_sec from timeline_map.json when available).",
+            "description": "Add a timestamped comment or marker to a video in Nitpick (automatically resolves cut_id/layout/source_sec from timeline_map.json when available).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -264,7 +264,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "open_video",
-            "description": "Open a video file in BWH Review (adds a tab or switches to it if already open; launches BWH Review if not currently running).",
+            "description": "Open a video file in Nitpick (adds a tab or switches to it if already open; launches Nitpick if not currently running).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -565,7 +565,7 @@ fn dispatch_tool(cfg: &McpConfig, name: &str, args: &Value) -> Result<Value, Str
                     .arg(&canon)
                     .current_dir(&cfg.project_root)
                     .spawn()
-                    .map_err(|e| format!("Failed to launch BWH Review: {e}"))?;
+                    .map_err(|e| format!("Failed to launch Nitpick: {e}"))?;
                 "launched"
             };
             let payload = json!({

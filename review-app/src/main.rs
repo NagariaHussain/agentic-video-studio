@@ -14,7 +14,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
-use std::sync::mpsc;
+use std::sync::{Arc, LazyLock, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os = "macos")]
@@ -23,7 +23,7 @@ use core_foundation::base::TCFType;
 use core_video::pixel_buffer::CVPixelBuffer;
 use gpui::{
     Animation, AnimationExt, AnyView, App, Application, Bounds, ClipboardItem, Context,
-    CursorStyle, Div, Entity, FocusHandle, Focusable, FontWeight, Global, KeyBinding, Menu,
+    CursorStyle, Div, Entity, FocusHandle, Focusable, FontWeight, Global, Image, ImageFormat, KeyBinding, Menu,
     MenuItem, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ObjectFit, PathPromptOptions, Pixels, Point, ScrollHandle, SharedString, SystemMenuType,
     TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowHandle, WindowOptions, actions,
@@ -88,6 +88,14 @@ actions!(
         QuitApp,
     ]
 );
+
+/// Title bar logo, 36px so it stays sharp at 18pt on Retina displays.
+static APP_MARK: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    Arc::new(Image::from_bytes(
+        ImageFormat::Png,
+        include_bytes!("../assets/mark.png").to_vec(),
+    ))
+});
 
 const IPC_SOCKET_PATH: &str = "/tmp/studio-review.sock";
 const SPEEDS: &[f32] = &[0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0];
@@ -593,9 +601,9 @@ impl ReviewApp {
             window.focus(&focus_handle);
         }
         let title_prefix = if dev_mode {
-            "BWH Review [TEST]"
+            "Nitpick [TEST]"
         } else {
-            "BWH Review"
+            "Nitpick"
         };
         window.set_window_title(&format!(
             "{title_prefix} — {}",
@@ -787,7 +795,7 @@ impl ReviewApp {
         self.sidebar_tab = SidebarTab::Feedback;
         self.sidebar_tab_seq = self.sidebar_tab_seq.wrapping_add(1);
         window.set_window_title(&format!(
-            "BWH Review — {}",
+            "Nitpick — {}",
             self.active_tab().parent_and_filename()
         ));
         window.activate_window();
@@ -817,7 +825,7 @@ impl ReviewApp {
             self.needs_transcript_sync = true;
         }
         window.set_window_title(&format!(
-            "BWH Review — {}",
+            "Nitpick — {}",
             self.active_tab().parent_and_filename()
         ));
         cx.notify();
@@ -842,7 +850,7 @@ impl ReviewApp {
             self.hover_frame = None;
         }
         window.set_window_title(&format!(
-            "BWH Review — {}",
+            "Nitpick — {}",
             self.active_tab().parent_and_filename()
         ));
         cx.notify();
@@ -2030,23 +2038,25 @@ impl ReviewApp {
             .bg(t.muted)
             .border_b_1()
             .border_color(t.border)
-            // Traffic-light pocket + calm monochrome BWH studio wordmark
+            // Traffic-light pocket + logo and wordmark
             .child(
                 div()
                     .flex()
                     .items_center()
                     .h_full()
-                    .pl(px(76.0))
-                    .pr_2p5()
+                    .gap(px(6.0))
+                    .pl(px(84.0))
+                    .pr_3()
                     .border_r_1()
                     .border_color(t.border)
                     .window_control_area(WindowControlArea::Drag)
+                    .child(img(APP_MARK.clone()).size(px(18.0)).flex_shrink_0())
                     .child(
                         div()
                             .text_color(t.subtle_foreground)
                             .text_size(px(TEXT_META))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("BWH"),
+                            .child("Nitpick"),
                     ),
             )
             // Flush tabs with crisp bottom accent bar (never lost at the window bezel!)
@@ -6568,9 +6578,30 @@ struct LaunchArgs {
     seed_select_note: Option<usize>,
 }
 
+/// Studio folder for launches without a useful working directory, such as from Finder.
+/// `scripts/install_app.sh` sets it in the app bundle.
+fn bundled_project_root() -> Option<PathBuf> {
+    std::env::var_os("NITPICK_PROJECT_ROOT")
+        .map(PathBuf::from)
+        .filter(|root| root.is_dir())
+}
+
+/// Most recently opened video that still exists, else the studio's default render.
+fn default_video_path(project_root: &Path) -> PathBuf {
+    ReviewDb::open(project_root)
+        .and_then(|db| db.list_videos())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|video| video.path)
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| project_root.join("output/final.mp4"))
+}
+
 fn parse_launch_args() -> LaunchArgs {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let project_root = if cwd.join("output/final.mp4").exists() || cwd.join("work").exists() {
+    let project_root = if let Some(root) = bundled_project_root() {
+        root
+    } else if cwd.join("output/final.mp4").exists() || cwd.join("work").exists() {
         cwd
     } else if let Some(parent) = cwd.parent() {
         parent.to_path_buf()
@@ -6671,7 +6702,7 @@ fn parse_launch_args() -> LaunchArgs {
         }
     }
 
-    let video_path = positional_video.unwrap_or_else(|| project_root.join("output/final.mp4"));
+    let video_path = positional_video.unwrap_or_else(|| default_video_path(&project_root));
     LaunchArgs {
         project_root,
         video_path,
@@ -6747,7 +6778,7 @@ fn maybe_run_mcp_mode() -> bool {
         ipc_socket: IPC_SOCKET_PATH.to_string(),
     };
     if let Err(err) = mcp::run_stdio_server(cfg) {
-        eprintln!("[bwh-review mcp] fatal: {err}");
+        eprintln!("[nitpick mcp] fatal: {err}");
         std::process::exit(1);
     }
     true
@@ -6774,6 +6805,7 @@ fn main() {
         SocketCleanup(Some(IPC_SOCKET_PATH))
     };
     let (ipc_tx, ipc_rx) = mpsc::channel::<PathBuf>();
+    let reopen_tx = ipc_tx.clone();
     if !dev_mode {
         if let Ok(listener) = UnixListener::bind(IPC_SOCKET_PATH) {
             std::thread::spawn(move || {
@@ -6790,7 +6822,13 @@ fn main() {
         }
     }
 
-    Application::new().run(move |cx: &mut App| {
+    let application = Application::new();
+    // Clicking the Dock icon after the window was closed brings the last video back.
+    let reopen_root = project_root.clone();
+    application.on_reopen(move |_| {
+        let _ = reopen_tx.send(default_video_path(&reopen_root));
+    });
+    application.run(move |cx: &mut App| {
         cx.set_global(MainWindowHolder(None));
         cx.on_action(|_: &QuitApp, cx: &mut App| cx.quit());
         bind_text_input_keys(cx);
@@ -6842,11 +6880,11 @@ fn main() {
 
         cx.set_menus(vec![
             Menu {
-                name: "BWH Review".into(),
+                name: "Nitpick".into(),
                 items: vec![
                     MenuItem::os_submenu("Services", SystemMenuType::Services),
                     MenuItem::separator(),
-                    MenuItem::action("Quit BWH Review", QuitApp),
+                    MenuItem::action("Quit Nitpick", QuitApp),
                 ],
             },
             Menu {

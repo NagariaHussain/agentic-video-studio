@@ -9,7 +9,7 @@ Use this workflow for first cuts and revisions. **Always read and apply [editing
 
 ## Starting from review feedback
 
-- Identify the reviewed file by its full path and version. In BWH Review, match the video ID before pulling comments. Read ranges, annotations, and attachments as well as point comments. Preserve the reviewed render and its matching EDL and timeline map.
+- Identify the reviewed file by its full path and version. In Nitpick, match the video ID before pulling comments. Read ranges, annotations, and attachments as well as point comments. Preserve the reviewed render and its matching EDL and timeline map.
 - Locate each note using that version's timeline map, cut ID, and source time. Inspect the surrounding footage and transcript, including discarded takes when context is missing. Track each fix by source time or cut ID as earlier edits shift output timestamps.
 - Reuse unchanged source analysis and content-hashed segment caches when iterating so revisions render fast. Verify every fix in the new render at its updated timestamps.
 
@@ -88,10 +88,10 @@ uv run python scripts/thumbnails.py
   - Watch around clicks, page loads, app switches, and PiP moves for load flashes, unexpected windows, or covered controls; check long `screen_only` stretches for missed camera returns.
 - **Revisit every requested fix** at its new output timestamp and check neighboring cuts for regressions. Track original note, new timestamp, and outcome; report any unresolved items.
 - **Read `qc_report.json`** and confirm `duration_match`, `loudness_target` (`-14.0 ± 2.5 LUFS`, true peak `<= -0.5 dBFS`), and `silent_action_guard` (`0` unexpected drops). Inspect `boundary_*.png` strips and `thumbnail_qa.png`.
-- **Keep versions & BWH Review metadata cleanly paired:**
+- **Keep versions & Nitpick metadata cleanly paired:**
   - Preserve prior versions intact: pair `output/<project>/final_vN.mp4` with `work/<project>/edl_vN.json`, `work/<project>/timeline_map_vN.json`, `work/<project>/words_output.json`, QC report, and NLE XMLs (`timeline_vN.fcpxml` + `timeline_vN_premiere.xml`).
-  - In `timeline_map_vN.json`, emit **only** `"output_video"` (exact resolved render path)—never also `"video"`, which causes a duplicate-field serde error in BWH Review and hides the color-coded timeline.
-  - When opening in BWH Review, confirm the returned path and duration match the intended version. Deliver clickable links to the MP4, Resolve/FCP and Premiere XMLs, and thumbnail.
+  - In `timeline_map_vN.json`, emit **only** `"output_video"` (exact resolved render path)—never also `"video"`, which causes a duplicate-field serde error in Nitpick and hides the color-coded timeline.
+  - When opening in Nitpick, confirm the returned path and duration match the intended version. Deliver clickable links to the MP4, Resolve/FCP and Premiere XMLs, and thumbnail.
 
 ### Step 6: Archive the approved project
 

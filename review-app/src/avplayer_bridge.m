@@ -148,7 +148,7 @@ void *avp_create(const char *path) {
             kCIContextUseSoftwareRenderer : @NO,
             kCIContextCacheIntermediates : @NO,
         }];
-        wrap.thumbQueue = dispatch_queue_create("com.bwh.review.thumb", DISPATCH_QUEUE_SERIAL);
+        wrap.thumbQueue = dispatch_queue_create("video.nitpick.thumb", DISPATCH_QUEUE_SERIAL);
         wrap.thumbCache = [NSMutableDictionary dictionaryWithCapacity:kMaxThumbCacheEntries];
         wrap.thumbCacheOrder = [NSMutableArray arrayWithCapacity:kMaxThumbCacheEntries];
         wrap.previewFrame = NULL;
