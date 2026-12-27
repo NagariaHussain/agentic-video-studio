@@ -399,6 +399,7 @@ struct ReviewApp {
     // Timeline scrubbing, range selection & hover frame preview state
     scrubber_bounds: Rc<Cell<Bounds<Pixels>>>,
     is_scrubbing: bool,
+    resume_after_scrub: bool,
     is_range_selecting: bool,
     range_anchor_sec: Option<f64>,
     scrubber_entered: bool,
@@ -640,6 +641,7 @@ impl ReviewApp {
             last_deleted_note: None,
             scrubber_bounds: Rc::new(Cell::new(Bounds::default())),
             is_scrubbing: false,
+            resume_after_scrub: false,
             is_range_selecting: false,
             range_anchor_sec: None,
             scrubber_entered: false,
@@ -1576,6 +1578,7 @@ impl ReviewApp {
         if self.active_tab().load_error.is_some() {
             return;
         }
+        let keep_playing = self.is_scrubbing && self.resume_after_scrub;
         let tab = self.active_tab_mut();
         let clamped = target.clamp(0.0, tab.duration.max(0.0));
         tab.pending_restore_sec = None;
@@ -1587,7 +1590,11 @@ impl ReviewApp {
             tab.is_at_end = false;
         }
         if let Some(player) = &tab.player {
-            player.seek(clamped);
+            if keep_playing {
+                player.seek_and_play(clamped);
+            } else {
+                player.seek(clamped);
+            }
         }
         if !self.is_scrubbing {
             self.persist_active_position();
@@ -3080,6 +3087,7 @@ impl ReviewApp {
                                     }
                                 }
                                 this.is_scrubbing = true;
+                                this.resume_after_scrub = this.active_tab().is_playing;
                                 this.is_range_selecting = false;
                                 this.range_anchor_sec = None;
                                 this.active_tab_mut().selected_feedback_id = None;
@@ -3640,6 +3648,9 @@ impl ReviewApp {
                                         .bottom(px(36.0))
                                         .right_0()
                                         .w(px(96.0))
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
                                         .p_1()
                                         .rounded_lg()
                                         .bg(t.popover)
@@ -4173,6 +4184,9 @@ impl ReviewApp {
                                         .bottom(px(30.0))
                                         .right_0()
                                         .w(px(152.0))
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
                                         .p_1()
                                         .rounded_lg()
                                         .bg(t.popover)
@@ -5788,6 +5802,9 @@ impl ReviewApp {
                 .absolute()
                 .inset_0()
                 .bg(rgba(0x00000078))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
                 .flex()
                 .items_center()
                 .justify_center()
@@ -6500,6 +6517,10 @@ impl Render for ReviewApp {
                                                 .border_1()
                                                 .border_color(cinema_theme.dock_border)
                                                 .shadow_2xl()
+                                                // The stage sits underneath and toggles playback on click
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                })
                                                 .child(self.render_timeline_scrubber_with_theme(
                                                     cinema_theme,
                                                     true,

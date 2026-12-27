@@ -373,6 +373,20 @@ void avp_seek(void *handle, double seconds) {
     }
 }
 
+// Seek without losing playback, even if an earlier seek in the same scrub hit the end.
+void avp_seek_and_play(void *handle, double seconds) {
+    if (!handle) return;
+    @autoreleasepool {
+        AVPWrapper *wrap = (__bridge AVPWrapper *)handle;
+        avp_seek(handle, seconds);
+        if (wrap.didReachEnd) return;
+        wrap.isPlaying = YES;
+        if (fabsf(wrap.player.rate) <= 0.001f) {
+            wrap.player.rate = wrap.desiredRate;
+        }
+    }
+}
+
 double avp_duration(void *handle) {
     if (!handle) return 0.0;
     AVPWrapper *wrap = (__bridge AVPWrapper *)handle;

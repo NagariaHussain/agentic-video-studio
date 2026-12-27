@@ -19,6 +19,7 @@ unsafe extern "C" {
     fn avp_current_rate(handle: *mut c_void) -> f32;
     fn avp_set_rate(handle: *mut c_void, rate: f32);
     fn avp_shuttle(handle: *mut c_void, rate: f32) -> bool;
+    fn avp_seek_and_play(handle: *mut c_void, seconds: f64);
     fn avp_seek(handle: *mut c_void, seconds: f64);
     fn avp_duration(handle: *mut c_void) -> f64;
     fn avp_current_time(handle: *mut c_void) -> f64;
@@ -149,6 +150,13 @@ impl VideoPlayer {
         #[cfg(target_os = "macos")]
         unsafe {
             avp_seek(self.handle, seconds);
+        }
+    }
+
+    pub fn seek_and_play(&self, seconds: f64) {
+        #[cfg(target_os = "macos")]
+        unsafe {
+            avp_seek_and_play(self.handle, seconds);
         }
     }
 
