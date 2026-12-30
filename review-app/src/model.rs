@@ -1,6 +1,10 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// Minimum range span (in seconds) required for a feedback item to be treated as a range
+/// rather than a single-point timestamp.
+pub const RANGE_MIN_SPAN_SEC: f64 = 0.05;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct TimelineMap {
@@ -56,7 +60,7 @@ pub struct TranscriptCue {
     pub text: String,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct AnnotationRect {
     pub x: f32,
     pub y: f32,
@@ -121,6 +125,13 @@ pub struct FeedbackFile {
     pub items: Vec<FeedbackItem>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TimelineEnrichment {
+    pub cut_id: Option<String>,
+    pub layout: Option<String>,
+    pub source_sec: Option<f64>,
+}
+
 pub const FEEDBACK_TAGS: &[&str] = &[
     "Cut / Trim",
     "Layout",
@@ -130,6 +141,22 @@ pub const FEEDBACK_TAGS: &[&str] = &[
     "Note",
 ];
 
+pub fn canonical_path(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+pub fn canonical_str(path: &Path) -> String {
+    canonical_path(path).to_string_lossy().to_string()
+}
+
+pub fn is_same_file(a: &Path, b: &Path) -> bool {
+    canonical_path(a) == canonical_path(b)
+}
+
+pub fn normalize_end_sec(start_sec: f64, end_sec: Option<f64>) -> Option<f64> {
+    end_sec.filter(|&end| end > start_sec + RANGE_MIN_SPAN_SEC)
+}
+
 pub fn format_timecode(sec: f64) -> String {
     let sec = sec.max(0.0);
     let total_tenths = (sec * 10.0).round() as u64;
@@ -138,6 +165,13 @@ pub fn format_timecode(sec: f64) -> String {
     let mins = total_secs / 60;
     let secs = total_secs % 60;
     format!("{:02}:{:02}.{}", mins, secs, tenths)
+}
+
+pub fn format_time_range(start_sec: f64, end_sec: Option<f64>, sep: &str) -> String {
+    match normalize_end_sec(start_sec, end_sec) {
+        Some(en) => format!("{}{sep}{}", format_timecode(start_sec), format_timecode(en)),
+        None => format_timecode(start_sec),
+    }
 }
 
 pub fn format_mmss(sec: f64) -> String {
@@ -193,16 +227,9 @@ pub fn format_compact_path(path: &Path) -> String {
     }
 }
 
-pub fn is_same_file(a: &Path, b: &Path) -> bool {
-    match (fs::canonicalize(a), fs::canonicalize(b)) {
-        (Ok(ca), Ok(cb)) => ca == cb,
-        _ => a == b,
-    }
-}
-
 pub fn resolve_entry_at(entries: &[TimelineEntry], t: f64) -> Option<(&TimelineEntry, f64)> {
     for e in entries {
-        if t >= e.output_start && t <= e.output_end + 0.05 {
+        if t >= e.output_start && t <= e.output_end + RANGE_MIN_SPAN_SEC {
             let spd = if e.speed > 0.0 { e.speed } else { 1.0 };
             let src = e.source_start + (t - e.output_start).max(0.0) * spd;
             return Some((e, src));
@@ -211,66 +238,26 @@ pub fn resolve_entry_at(entries: &[TimelineEntry], t: f64) -> Option<(&TimelineE
     entries.last().map(|e| (e, e.source_end))
 }
 
-pub fn load_timeline_map_for(root: &Path, video_path: &Path) -> Option<TimelineMap> {
-    let mut candidates = Vec::new();
-    if let Some(parent_name) = video_path.parent().and_then(|p| p.file_name()) {
-        let dir = root.join("work").join(parent_name);
-        if let Some(stem) = video_path.file_stem().and_then(|s| s.to_str()) {
-            if let Some(suffix) = stem.strip_prefix("final_") {
-                candidates.push(dir.join(format!("timeline_map_{suffix}.json")));
-            }
-        }
-        candidates.push(dir.join("timeline_map.json"));
+/// Canonical timeline enrichment rule shared by Nitpick GUI and MCP server.
+pub fn enrich_at(entries: &[TimelineEntry], timestamp_sec: f64) -> TimelineEnrichment {
+    let Some((entry, src)) = resolve_entry_at(entries, timestamp_sec) else {
+        return TimelineEnrichment::default();
+    };
+    let layout = if !entry.layout.is_empty() {
+        Some(entry.layout.clone())
+    } else if !entry.kind.is_empty() {
+        Some(entry.kind.clone())
+    } else {
+        None
+    };
+    TimelineEnrichment {
+        cut_id: Some(entry.id.clone()),
+        layout,
+        source_sec: Some(src),
     }
-    candidates.push(root.join("work/timeline_map.json"));
-    for cand in candidates {
-        let Ok(data) = fs::read_to_string(&cand) else {
-            continue;
-        };
-        let Ok(tm) = serde_json::from_str::<TimelineMap>(&data) else {
-            continue;
-        };
-        if let Some(out_v) = tm.output_video.as_deref() {
-            if is_same_file(video_path, Path::new(out_v)) {
-                return Some(tm);
-            }
-        }
-    }
-    None
 }
 
-pub fn load_transcript_cues_for(root: &Path, video_path: &Path) -> Vec<TranscriptCue> {
-    let mut candidates = vec![root.join("work/words_output.json")];
-    if let Some(parent_name) = video_path.parent().and_then(|p| p.file_name()) {
-        candidates.insert(0, root.join("work").join(parent_name).join("words_output.json"));
-    }
-    // Only attach root words_output.json if video matches work/timeline_map.json
-    let root_tm_matches = fs::read_to_string(root.join("work/timeline_map.json"))
-        .ok()
-        .and_then(|d| serde_json::from_str::<TimelineMap>(&d).ok())
-        .and_then(|tm| tm.output_video)
-        .map(|p| is_same_file(video_path, Path::new(&p)))
-        .unwrap_or(false);
-
-    let chosen = candidates.into_iter().find(|p| {
-        if !p.exists() {
-            return false;
-        }
-        if *p == root.join("work/words_output.json") {
-            return root_tm_matches;
-        }
-        true
-    });
-    let Some(p) = chosen else {
-        return Vec::new();
-    };
-    let Ok(data) = fs::read_to_string(p) else {
-        return Vec::new();
-    };
-    let Ok(words) = serde_json::from_str::<Vec<OutputWord>>(&data) else {
-        return Vec::new();
-    };
-
+pub fn group_words_into_cues(words: &[OutputWord]) -> Vec<TranscriptCue> {
     let mut cues = Vec::new();
     let mut buf: Vec<&OutputWord> = Vec::new();
 
@@ -295,7 +282,7 @@ pub fn load_transcript_cues_for(root: &Path, video_path: &Path) -> Vec<Transcrip
         buf.clear();
     };
 
-    for w in &words {
+    for w in words {
         if let Some(prev) = buf.last() {
             let ended_sentence = prev.word.ends_with('.')
                 || prev.word.ends_with('?')
@@ -323,14 +310,7 @@ pub fn build_agent_prompt(db_path: &Path, video_path: &Path, items: &[FeedbackIt
         db_path.display()
     ));
     for (idx, item) in open.iter().enumerate() {
-        let range_str = match item.end_sec {
-            Some(en) if en > item.timestamp_sec + 0.05 => format!(
-                "{} - {}",
-                format_timecode(item.timestamp_sec),
-                format_timecode(en)
-            ),
-            _ => format_timecode(item.timestamp_sec),
-        };
+        let range_str = format_time_range(item.timestamp_sec, item.end_sec, " - ");
         let mut meta = Vec::new();
         if let Some(cid) = &item.cut_id {
             meta.push(cid.clone());
