@@ -1,8 +1,9 @@
-mod db;
 mod icons;
 mod mcp;
 mod model;
-mod player;
+mod platform;
+mod playback;
+mod review_store;
 mod text_input;
 mod theme;
 
@@ -15,12 +16,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock, mpsc};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
-#[cfg(target_os = "macos")]
-use core_foundation::base::TCFType;
-#[cfg(target_os = "macos")]
-use core_video::pixel_buffer::CVPixelBuffer;
 use gpui::{
     Animation, AnimationExt, AnyView, App, Application, Bounds, ClipboardItem, Context,
     CursorStyle, Div, Entity, FocusHandle, Focusable, FontWeight, Global, Image, ImageFormat, KeyBinding, Menu,
@@ -28,21 +25,26 @@ use gpui::{
     ObjectFit, PathPromptOptions, Pixels, Point, ScrollHandle, SharedString, SystemMenuType,
     TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowHandle, WindowOptions, actions,
     canvas, deferred, div, ease_out_quint, fill, img, point, prelude::*, pulsating_between, px,
-    relative, rgb, rgba, size, surface,
+    relative, rgb, rgba, size,
 };
+#[cfg(target_os = "macos")]
+use gpui::surface;
 
-use db::{ReviewDb, VideoRecord};
 use icons::{
     HudIcon, paint_playback_icon, render_box_icon, render_check_icon, render_chevron_icon,
     render_empty_icon, render_fullscreen_icon, render_image_icon, render_playback_icon,
     render_plus_icon, render_sidebar_icon, render_theme_icon,
 };
 use model::{
-    AnnotationRect, FEEDBACK_TAGS, FeedbackItem, TimelineEntry, TranscriptCue, build_agent_prompt,
-    format_compact_path, format_mmss, format_timecode, human_clip_label, human_layout_label,
-    load_timeline_map_for, load_transcript_cues_for, resolve_entry_at,
+    AnnotationRect, FEEDBACK_TAGS, FeedbackItem, TimelineEntry, TranscriptCue, canonical_path,
+    format_compact_path, format_mmss, format_time_range, format_timecode, human_clip_label,
+    human_layout_label, resolve_entry_at,
 };
-use player::{VideoPlayer, prefers_reduced_motion, save_clipboard_image};
+use platform::{prefers_reduced_motion, save_clipboard_image};
+use playback::{
+    PLAYBACK_SPEEDS, PlaybackEvent, PlaybackSession, ShuttleReverseOutcome, VideoFrame,
+};
+use review_store::{CommentFilter, NewComment, ReviewStore, VideoRecord};
 use text_input::{Copy, Cut, Paste, SelectAll, TextInput, TextInputEvent, bind_text_input_keys};
 use theme::{MONO_FONT, ShadcnTheme, TEXT_BODY, TEXT_META, TEXT_TITLE, TEXT_UI, ThemeMode};
 
@@ -98,20 +100,15 @@ static APP_MARK: LazyLock<Arc<Image>> = LazyLock::new(|| {
 });
 
 const IPC_SOCKET_PATH: &str = "/tmp/studio-review.sock";
-const SPEEDS: &[f32] = &[0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0];
 
 struct MainWindowHolder(Option<WindowHandle<ReviewApp>>);
 impl Global for MainWindowHolder {}
-
-fn canonical_video_path(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
-}
 
 fn try_send_to_existing_instance(video_path: &Path) -> bool {
     let Ok(mut stream) = UnixStream::connect(IPC_SOCKET_PATH) else {
         return false;
     };
-    let canon = canonical_video_path(video_path);
+    let canon = canonical_path(video_path);
     let line = format!("{}\n", canon.to_string_lossy());
     stream.write_all(line.as_bytes()).is_ok()
 }
@@ -218,15 +215,7 @@ enum RectDragMode {
 struct VideoTab {
     video_id: i64,
     video_path: PathBuf,
-    player: Option<VideoPlayer>,
-    #[cfg(target_os = "macos")]
-    current_frame: Option<CVPixelBuffer>,
-    opened_at: Instant,
-    load_error: Option<String>,
-    current_time: f64,
-    duration: f64,
-    is_playing: bool,
-    is_at_end: bool,
+    playback: PlaybackSession,
     entries: Vec<TimelineEntry>,
     transcript: Vec<TranscriptCue>,
     feedback: Vec<FeedbackItem>,
@@ -236,71 +225,33 @@ struct VideoTab {
     pending_attachment: Option<PathBuf>,
     pending_rect: Option<AnnotationRect>,
     active_view_rect: Option<(AnnotationRect, String)>,
-    last_saved_pos: f64,
-    last_pos_save: Instant,
-    pending_restore_sec: Option<f64>,
 }
 
 impl VideoTab {
-    fn open(project_root: &Path, db: &ReviewDb, raw_path: PathBuf) -> Self {
-        let canon = canonical_video_path(&raw_path);
-        let file_missing = !canon.exists();
-        let player = if file_missing {
-            None
-        } else {
-            VideoPlayer::open(&canon)
-        };
-        let load_error = if file_missing {
-            Some("Video file not found on disk.".to_string())
-        } else if player.is_none() {
-            Some("Unable to open video with AVFoundation.".to_string())
-        } else {
-            None
-        };
-
-        let timeline = load_timeline_map_for(project_root, &canon);
-        let entries = timeline
-            .as_ref()
-            .map(|t| t.entries.clone())
-            .unwrap_or_default();
-        let mut duration = player.as_ref().map(|p| p.duration()).unwrap_or(0.0);
-        if duration <= 0.1 {
-            duration = timeline
-                .as_ref()
-                .and_then(|t| t.actual_duration.or(t.expected_duration))
-                .unwrap_or(1.0);
-        }
-        let transcript = load_transcript_cues_for(project_root, &canon);
-        let video_id = db.upsert_video(&canon, duration).unwrap_or(1);
-        let feedback = db.list_feedback(video_id).unwrap_or_default();
-        let saved_pos = db.get_video_position(video_id);
-        let restore_pos = if saved_pos > 0.1 {
-            if duration > 1.5 && saved_pos >= duration - 0.5 {
-                0.0
-            } else {
-                saved_pos
-            }
-        } else {
-            0.0
-        };
-        if restore_pos > 0.1 {
-            if let Some(p) = &player {
-                p.seek(restore_pos);
-            }
-        }
+    fn open(store: &ReviewStore, raw_path: PathBuf) -> Self {
+        let canon = canonical_path(&raw_path);
+        let (backend, load_error, decoded_dur) = PlaybackSession::open_file(&canon);
+        let opened = store.open_video_session(&canon, decoded_dur);
+        let (video_id, video_path, duration_sec, saved_pos, entries, transcript, feedback) =
+            match opened {
+                Ok(v) => (
+                    v.video_id,
+                    v.canonical_path,
+                    v.duration_sec,
+                    v.saved_position_sec,
+                    v.entries,
+                    v.transcript,
+                    v.feedback,
+                ),
+                Err(_) => (1, canon, decoded_dur.max(1.0), 0.0, Vec::new(), Vec::new(), Vec::new()),
+            };
+        let playback =
+            PlaybackSession::new(backend, load_error, duration_sec, saved_pos, Instant::now());
 
         Self {
             video_id,
-            video_path: canon,
-            player,
-            #[cfg(target_os = "macos")]
-            current_frame: None,
-            opened_at: Instant::now(),
-            load_error,
-            current_time: restore_pos,
-            duration: duration.max(1.0),
-            is_playing: false,
-            is_at_end: false,
+            video_path,
+            playback,
             entries,
             transcript,
             feedback,
@@ -310,26 +261,36 @@ impl VideoTab {
             pending_attachment: None,
             pending_rect: None,
             active_view_rect: None,
-            last_saved_pos: restore_pos,
-            last_pos_save: Instant::now(),
-            pending_restore_sec: if restore_pos > 0.1 {
-                Some(restore_pos)
-            } else {
-                None
-            },
         }
     }
 
-    fn reload(&mut self, project_root: &Path, db: &ReviewDb) {
-        let reopened = Self::open(project_root, db, self.video_path.clone());
+    fn reload(&mut self, store: &ReviewStore) {
+        let reopened = Self::open(store, self.video_path.clone());
         *self = reopened;
     }
 
+    fn current_time(&self) -> f64 {
+        self.playback.current_time()
+    }
+
+    fn duration(&self) -> f64 {
+        self.playback.duration()
+    }
+
+    fn is_playing(&self) -> bool {
+        self.playback.is_playing()
+    }
+
+    fn is_at_end(&self) -> bool {
+        self.playback.is_at_end()
+    }
+
+    fn load_error(&self) -> Option<&str> {
+        self.playback.load_error()
+    }
+
     fn pause(&mut self) {
-        if let Some(p) = &self.player {
-            p.pause();
-        }
-        self.is_playing = false;
+        self.playback.pause();
     }
 
     fn short_filename(&self) -> String {
@@ -350,7 +311,7 @@ impl VideoTab {
                 return Some(sel);
             }
         }
-        let t = self.current_time;
+        let t = self.current_time();
         self.feedback
             .iter()
             .filter(|f| !f.resolved)
@@ -364,7 +325,7 @@ impl VideoTab {
     }
 
     fn active_transcript_idx(&self) -> Option<usize> {
-        let cur_t = self.current_time;
+        let cur_t = self.current_time();
         if let Some(i) = self
             .transcript
             .iter()
@@ -380,8 +341,7 @@ impl VideoTab {
 }
 
 struct ReviewApp {
-    project_root: PathBuf,
-    db: ReviewDb,
+    store: ReviewStore,
     tabs: Vec<VideoTab>,
     active_tab_idx: usize,
     videos: Vec<VideoRecord>,
@@ -413,8 +373,7 @@ struct ReviewApp {
     scrubber_entered: bool,
     hover_time_sec: Option<f64>,
     hover_preview_seq: u64,
-    #[cfg(target_os = "macos")]
-    hover_frame: Option<CVPixelBuffer>,
+    hover_frame: Option<VideoFrame>,
 
     // Video-stage interactive rectangle annotation state (create + drag + corner resize!)
     stage_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -450,34 +409,21 @@ impl ReviewApp {
     fn new(launch: &LaunchArgs, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let project_root = launch.project_root.clone();
         let dev_mode = launch.dev_mode;
-        let db = if dev_mode {
-            ReviewDb::open_at(PathBuf::from("/tmp/studio-review-dev.db"))
+        let store = if dev_mode {
+            ReviewStore::open_at(&project_root, PathBuf::from("/tmp/studio-review-dev.db"))
                 .expect("failed to open dev SQLite review database")
         } else {
-            ReviewDb::open(&project_root).expect("failed to open SQLite review database")
+            ReviewStore::open(&project_root).expect("failed to open SQLite review database")
         };
 
-        let mut first_tab = VideoTab::open(&project_root, &db, launch.video_path.clone());
+        let mut first_tab = VideoTab::open(&store, launch.video_path.clone());
         if launch.seed_error {
-            first_tab.player = None;
-            #[cfg(target_os = "macos")]
-            {
-                first_tab.current_frame = None;
-            }
-            first_tab.load_error = Some(
-                "Could not decode video stream. Check that the file exists and is a valid MP4 or MOV."
-                    .to_string(),
+            first_tab.playback.seed_error(
+                "Could not decode video stream. Check that the file exists and is a valid MP4 or MOV.",
             );
         }
         if launch.seed_end {
-            let end_pos = first_tab.duration;
-            first_tab.pending_restore_sec = None;
-            first_tab.current_time = end_pos;
-            first_tab.is_playing = false;
-            first_tab.is_at_end = true;
-            if let Some(p) = &first_tab.player {
-                p.seek(end_pos);
-            }
+            first_tab.playback.seed_at_end();
         }
         if let Some(r) = launch.seed_rect {
             first_tab.pending_rect = Some(r);
@@ -497,7 +443,7 @@ impl ReviewApp {
             }
         }
 
-        let videos = db.list_videos().unwrap_or_default();
+        let videos = store.list_videos().unwrap_or_default();
         let initial_theme = if launch.seed_light {
             ThemeMode::Light
         } else {
@@ -610,11 +556,9 @@ impl ReviewApp {
             first_tab.parent_and_filename()
         ));
 
-        let last_db_version = db.data_version();
+        let last_db_version = store.data_version();
         if let Some(hs) = launch.seed_hover_sec {
-            if let Some(p) = &first_tab.player {
-                p.request_preview(hs);
-            }
+            first_tab.playback.request_preview(hs);
         }
 
         let initial_toast = launch.seed_toast.as_ref().map(|msg| {
@@ -630,8 +574,7 @@ impl ReviewApp {
         });
 
         Self {
-            project_root,
-            db,
+            store,
             tabs: vec![first_tab],
             active_tab_idx: 0,
             videos,
@@ -655,7 +598,6 @@ impl ReviewApp {
             scrubber_entered: false,
             hover_time_sec: launch.seed_hover_sec,
             hover_preview_seq: 1,
-            #[cfg(target_os = "macos")]
             hover_frame: None,
             stage_bounds: Rc::new(Cell::new(Bounds::default())),
             annotate_mode: false,
@@ -746,14 +688,8 @@ impl ReviewApp {
 
     fn persist_tab_position(&mut self, idx: usize) {
         if let Some(tab) = self.tabs.get_mut(idx) {
-            if tab.pending_restore_sec.is_some() {
-                return;
-            }
-            let pos = tab.current_time;
-            if (pos - tab.last_saved_pos).abs() > 0.05 {
-                self.db.update_video_position(tab.video_id, pos);
-                tab.last_saved_pos = pos;
-                tab.last_pos_save = Instant::now();
+            if let Some(pos) = tab.playback.take_position_to_persist(Instant::now()) {
+                self.store.update_video_position(tab.video_id, pos);
             }
         }
     }
@@ -770,7 +706,7 @@ impl ReviewApp {
     }
 
     fn open_or_switch_tab(&mut self, raw_path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let canon = canonical_video_path(&raw_path);
+        let canon = canonical_path(&raw_path);
         if let Some(existing_idx) = self.tabs.iter().position(|t| t.video_path == canon) {
             self.switch_to_tab(existing_idx, window, cx);
             window.activate_window();
@@ -781,17 +717,14 @@ impl ReviewApp {
         self.active_tab_mut().pause();
         self.persist_active_position();
         self.close_popovers();
-        let new_tab = VideoTab::open(&self.project_root, &self.db, canon);
+        let new_tab = VideoTab::open(&self.store, canon);
         self.tabs.push(new_tab);
         self.active_tab_idx = self.tabs.len() - 1;
         self.hud_until = None;
         self.hover_time_sec = None;
         self.scrubber_entered = false;
-        #[cfg(target_os = "macos")]
-        {
-            self.hover_frame = None;
-        }
-        self.videos = self.db.list_videos().unwrap_or_default();
+        self.hover_frame = None;
+        self.videos = self.store.list_videos().unwrap_or_default();
         self.sidebar_tab = SidebarTab::Feedback;
         self.sidebar_tab_seq = self.sidebar_tab_seq.wrapping_add(1);
         window.set_window_title(&format!(
@@ -817,10 +750,7 @@ impl ReviewApp {
         self.range_anchor_sec = None;
         self.hover_time_sec = None;
         self.scrubber_entered = false;
-        #[cfg(target_os = "macos")]
-        {
-            self.hover_frame = None;
-        }
+        self.hover_frame = None;
         if self.sidebar_tab == SidebarTab::Transcript {
             self.needs_transcript_sync = true;
         }
@@ -845,10 +775,7 @@ impl ReviewApp {
         }
         self.hud_until = None;
         self.hover_time_sec = None;
-        #[cfg(target_os = "macos")]
-        {
-            self.hover_frame = None;
-        }
+        self.hover_frame = None;
         window.set_window_title(&format!(
             "Nitpick — {}",
             self.active_tab().parent_and_filename()
@@ -940,39 +867,15 @@ impl ReviewApp {
         }
     }
 
-    fn attachments_dir(&self) -> PathBuf {
-        let dir = if self.dev_mode {
-            PathBuf::from("/tmp/studio-review-dev-attachments")
-        } else {
-            self.project_root.join("work/review_attachments")
-        };
-        let _ = fs::create_dir_all(&dir);
-        dir
-    }
-
-    fn unique_attachment_path(&self, ext: &str) -> PathBuf {
-        let ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        let clean_ext = ext.trim_start_matches('.').to_ascii_lowercase();
-        let ext_use = if clean_ext.is_empty() {
-            "png".to_string()
-        } else {
-            clean_ext
-        };
-        self.attachments_dir().join(format!("att_{ms}.{ext_use}"))
-    }
-
     fn paste_clipboard_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let dest = self.unique_attachment_path("png");
+        let dest = self.store.unique_attachment_path(self.dev_mode, "png");
         if save_clipboard_image(&dest) {
             self.exit_video_fullscreen(window);
             {
                 let tab = self.active_tab_mut();
                 tab.pause();
                 if tab.locked_start_sec.is_none() {
-                    tab.locked_start_sec = Some(tab.current_time);
+                    tab.locked_start_sec = Some(tab.current_time());
                 }
                 tab.pending_attachment = Some(dest);
             }
@@ -1014,13 +917,13 @@ impl ReviewApp {
                     }
                     let _ = win_handle.update(cx, |_, window, cx| {
                         let _ = this.update(cx, |app, cx| {
-                            let dest = app.unique_attachment_path(&ext);
+                            let dest = app.store.unique_attachment_path(app.dev_mode, &ext);
                             if fs::copy(&src, &dest).is_ok() {
                                 {
                                     let tab = app.active_tab_mut();
                                     tab.pause();
                                     if tab.locked_start_sec.is_none() {
-                                        tab.locked_start_sec = Some(tab.current_time);
+                                        tab.locked_start_sec = Some(tab.current_time());
                                     }
                                     tab.pending_attachment = Some(dest);
                                 }
@@ -1049,24 +952,14 @@ impl ReviewApp {
             tab.pause();
             tab.active_view_rect = None;
             if tab.locked_start_sec.is_none() {
-                tab.locked_start_sec = Some(tab.current_time);
+                tab.locked_start_sec = Some(tab.current_time());
             }
         }
         cx.notify();
     }
 
     fn video_aspect(&self) -> f32 {
-        #[cfg(target_os = "macos")]
-        {
-            if let Some(frame) = &self.active_tab().current_frame {
-                let w = frame.get_width() as f32;
-                let h = frame.get_height() as f32;
-                if w > 1.0 && h > 1.0 {
-                    return w / h;
-                }
-            }
-        }
-        16.0 / 9.0
+        self.active_tab().playback.aspect_ratio()
     }
 
     fn stage_content_rect(stage: Bounds<Pixels>, aspect: f32) -> (f32, f32, f32, f32) {
@@ -1177,130 +1070,53 @@ impl ReviewApp {
         }
 
         // Fullscreen dock smooth fade-out tail between 1.9s and 2.3s idle while playing
-        if self.video_fullscreen && self.active_tab().is_playing && !self.is_scrubbing {
+        if self.video_fullscreen && self.active_tab().is_playing() && !self.is_scrubbing {
             let idle = now.duration_since(self.last_pointer_move);
             if idle >= Duration::from_millis(1850) && idle <= Duration::from_millis(2350) {
                 dirty = true;
             }
         }
 
-        let mut updated_dur: Option<(i64, f64)> = None;
-        let mut pos_to_save: Option<(i64, f64)> = None;
-        let mut playhead_moved = false;
-        {
+        let (vid, tick_out) = {
             let tab = &mut self.tabs[self.active_tab_idx];
-            if let Some(player) = &tab.player {
-                let playing = player.is_playing();
-                let at_end = !playing && player.is_at_end();
-                let d = player.duration();
-                if d > 0.1 && (d - tab.duration).abs() > 0.05 {
-                    tab.duration = d;
-                    updated_dur = Some((tab.video_id, d));
-                    dirty = true;
-                }
-                if d > 0.1 {
-                    if let Some(restore) = tab.pending_restore_sec.take() {
-                        let clamped = if restore >= d - 0.5 {
-                            0.0
-                        } else {
-                            restore.clamp(0.0, d)
-                        };
-                        player.seek(clamped);
-                        tab.current_time = clamped;
-                        tab.is_at_end = false;
-                        tab.last_saved_pos = clamped;
-                        tab.last_pos_save = now;
-                        playhead_moved = true;
-                        dirty = true;
-                    }
-                }
-                let t = player.current_time();
-                if playing != tab.is_playing {
-                    tab.is_playing = playing;
-                    dirty = true;
-                }
-                if at_end != tab.is_at_end {
-                    tab.is_at_end = at_end;
-                    dirty = true;
-                }
-                if tab.pending_restore_sec.is_none() && (t - tab.current_time).abs() > 0.015 {
-                    tab.current_time = t;
-                    playhead_moved = true;
-                    dirty = true;
-                }
-                if tab.pending_restore_sec.is_none()
-                    && (tab.current_time - tab.last_saved_pos).abs() > 0.2
-                    && now.duration_since(tab.last_pos_save) >= Duration::from_secs(1)
-                {
-                    tab.last_saved_pos = tab.current_time;
-                    tab.last_pos_save = now;
-                    pos_to_save = Some((tab.video_id, tab.current_time));
-                }
-
-                #[cfg(target_os = "macos")]
-                if let Some(frame) = player.copy_current_frame() {
-                    let changed = tab
-                        .current_frame
-                        .as_ref()
-                        .map(|prev| prev.as_concrete_TypeRef() != frame.as_concrete_TypeRef())
-                        .unwrap_or(true);
-                    if changed {
-                        tab.current_frame = Some(frame);
-                        tab.load_error = None;
-                        dirty = true;
-                    }
-                } else if tab.current_frame.is_none()
-                    && tab.load_error.is_none()
-                    && now.duration_since(tab.opened_at) >= Duration::from_secs(5)
-                {
-                    tab.load_error = Some(
-                        "Timed out waiting for the first video frame. Try reloading or choosing another file."
-                            .to_string(),
-                    );
-                    dirty = true;
-                }
-            }
+            (tab.video_id, tab.playback.tick(now))
+        };
+        if tick_out.dirty {
+            dirty = true;
         }
+        let playhead_moved = tick_out.playhead_moved;
 
         if self.sidebar_tab == SidebarTab::Transcript
-            && (self.needs_transcript_sync || (playhead_moved && self.active_tab().is_playing))
+            && (self.needs_transcript_sync || (playhead_moved && self.active_tab().is_playing()))
         {
             self.sync_transcript_to_playhead();
             self.needs_transcript_sync = false;
         }
 
-        #[cfg(target_os = "macos")]
-        if self.hover_time_sec.is_some() {
-            if let Some(player) = &self.tabs[self.active_tab_idx].player {
-                if let Some(pframe) = player.copy_preview_frame() {
-                    let changed = self
-                        .hover_frame
-                        .as_ref()
-                        .map(|prev| prev.as_concrete_TypeRef() != pframe.as_concrete_TypeRef())
-                        .unwrap_or(true);
-                    if changed {
-                        self.hover_frame = Some(pframe);
-                        dirty = true;
-                    }
-                }
-            }
+        if self.hover_time_sec.is_some()
+            && self.tabs[self.active_tab_idx]
+                .playback
+                .poll_preview_frame(&mut self.hover_frame)
+        {
+            dirty = true;
         }
-        if let Some((vid, d)) = updated_dur {
-            self.db.update_video_duration(vid, d);
+        if let Some(d) = tick_out.updated_duration {
+            self.store.update_video_duration(vid, d);
         }
-        if let Some((vid, p)) = pos_to_save {
-            self.db.update_video_position(vid, p);
+        if let Some(p) = tick_out.position_to_save {
+            self.store.update_video_position(vid, p);
         }
 
         if now.duration_since(self.last_db_poll) >= Duration::from_millis(500) {
             self.last_db_poll = now;
-            let ver = self.db.data_version();
-            if ver != self.last_db_version {
-                self.last_db_version = ver;
+            if self.store.has_external_changes(&mut self.last_db_version) {
                 for tab in &mut self.tabs {
-                    tab.feedback = self.db.list_feedback(tab.video_id).unwrap_or_default();
+                    tab.feedback = self
+                        .store
+                        .list_comments(tab.video_id, CommentFilter::all())
+                        .unwrap_or_default();
                 }
-                self.videos = self.db.list_videos().unwrap_or_default();
+                self.videos = self.store.list_videos().unwrap_or_default();
                 dirty = true;
             }
         }
@@ -1312,9 +1128,9 @@ impl ReviewApp {
 
     fn active_tab_hud_icon(&self) -> HudIcon {
         let tab = self.active_tab();
-        if tab.is_playing {
+        if tab.is_playing() {
             HudIcon::Play
-        } else if tab.is_at_end {
+        } else if tab.is_at_end() {
             HudIcon::Replay
         } else {
             HudIcon::Pause
@@ -1330,217 +1146,97 @@ impl ReviewApp {
     }
 
     fn toggle_playback(&mut self, cx: &mut Context<Self>) {
-        if self.active_tab().load_error.is_some() {
+        let Some(event) = self.active_tab_mut().playback.toggle_play() else {
             return;
-        }
-        enum PlaybackAction {
-            Paused,
-            Played,
-            Replayed,
-        }
-
-        let mut action = None;
-        let mut active_speed = 1.0f32;
-        {
-            let tab = self.active_tab_mut();
-            let was_at_end = tab.is_at_end;
-            if let Some(player) = &mut tab.player {
-                if player.is_playing() {
-                    player.pause();
-                    action = Some(PlaybackAction::Paused);
-                } else if was_at_end || player.is_at_end() {
-                    active_speed = player.rate();
-                    player.replay();
-                    action = Some(PlaybackAction::Replayed);
-                } else {
-                    active_speed = player.rate();
-                    player.play();
-                    action = Some(PlaybackAction::Played);
-                }
+        };
+        self.last_pointer_move = Instant::now();
+        match event {
+            PlaybackEvent::Replayed(speed) => {
+                self.active_tab_mut().active_view_rect = None;
+                self.annotate_mode = false;
+                self.flash_hud(HudIcon::Replay, format!("Replaying {speed}×"));
+            }
+            PlaybackEvent::Played(speed) => {
+                self.active_tab_mut().active_view_rect = None;
+                self.annotate_mode = false;
+                self.flash_hud(HudIcon::Play, format!("Play {speed}×"));
+            }
+            PlaybackEvent::Paused => {
+                self.persist_active_position();
+                self.flash_hud(HudIcon::Pause, "Paused");
             }
         }
-        if let Some(act) = action {
-            self.last_pointer_move = Instant::now();
-            match act {
-                PlaybackAction::Replayed => {
-                    {
-                        let tab = self.active_tab_mut();
-                        tab.is_playing = true;
-                        tab.is_at_end = false;
-                        tab.current_time = 0.0;
-                        tab.pending_restore_sec = None;
-                        tab.active_view_rect = None;
-                    }
-                    self.annotate_mode = false;
-                    self.flash_hud(HudIcon::Replay, format!("Replaying {active_speed}×"));
-                }
-                PlaybackAction::Played => {
-                    {
-                        let tab = self.active_tab_mut();
-                        tab.is_playing = true;
-                        tab.is_at_end = false;
-                        tab.active_view_rect = None;
-                    }
-                    self.annotate_mode = false;
-                    self.flash_hud(HudIcon::Play, format!("Play {active_speed}×"));
-                }
-                PlaybackAction::Paused => {
-                    self.active_tab_mut().is_playing = false;
-                    self.persist_active_position();
-                    self.flash_hud(HudIcon::Pause, "Paused");
-                }
-            }
-            cx.notify();
-        }
+        cx.notify();
     }
 
     fn shuttle_forward(&mut self, cx: &mut Context<Self>) {
-        if self.active_tab().load_error.is_some() {
+        let Some(event) = self.active_tab_mut().playback.shuttle_forward() else {
             return;
-        }
-        let steps: &[f32] = &[1.0, 1.5, 2.0, 3.0, 4.0];
-        let mut replayed = false;
-        let next_rate = {
-            let tab = self.active_tab_mut();
-            let was_at_end = tab.is_at_end;
-            if let Some(player) = &mut tab.player {
-                if was_at_end || player.is_at_end() {
-                    replayed = true;
-                    player.replay_with_rate(1.0);
-                    Some(1.0)
-                } else {
-                    let cur = player.active_rate();
-                    let target = if cur <= 0.05 {
-                        1.0
-                    } else {
-                        steps
-                            .iter()
-                            .copied()
-                            .find(|&r| r > cur + 0.05)
-                            .unwrap_or(4.0)
-                    };
-                    player.shuttle(target);
-                    Some(target)
-                }
-            } else {
-                None
-            }
         };
-        if let Some(r) = next_rate {
-            let tab = self.active_tab_mut();
-            tab.is_playing = true;
-            tab.is_at_end = false;
-            if replayed {
-                tab.current_time = 0.0;
-                tab.pending_restore_sec = None;
-            }
-            tab.active_view_rect = None;
-            self.annotate_mode = false;
-            self.flash_hud(
-                if replayed { HudIcon::Replay } else { HudIcon::Play },
-                format!("Forward {r}×"),
-            );
-            cx.notify();
+        self.active_tab_mut().active_view_rect = None;
+        self.annotate_mode = false;
+        match event {
+            PlaybackEvent::Replayed(r) => self.flash_hud(HudIcon::Replay, format!("Forward {r}×")),
+            PlaybackEvent::Played(r) => self.flash_hud(HudIcon::Play, format!("Forward {r}×")),
+            PlaybackEvent::Paused => {}
         }
+        cx.notify();
     }
 
     fn shuttle_reverse(&mut self, cx: &mut Context<Self>) {
-        if self.active_tab().load_error.is_some() {
+        let Some(outcome) = self.active_tab_mut().playback.shuttle_reverse() else {
             return;
-        }
-        let steps: &[f32] = &[-1.0, -2.0, -4.0];
-        let result = if let Some(player) = &mut self.active_tab_mut().player {
-            let cur = player.active_rate();
-            let target = if cur >= -0.05 {
-                -1.0
-            } else {
-                steps
-                    .iter()
-                    .copied()
-                    .find(|&r| r < cur - 0.05)
-                    .unwrap_or(-4.0)
-            };
-            if player.shuttle(target) {
-                Some(Ok(target))
-            } else {
-                Some(Err(()))
-            }
-        } else {
-            None
         };
-        match result {
-            Some(Ok(r)) => {
-                let tab = self.active_tab_mut();
-                tab.is_playing = true;
-                tab.is_at_end = false;
-                tab.active_view_rect = None;
+        match outcome {
+            ShuttleReverseOutcome::Reversing(r) => {
+                self.active_tab_mut().active_view_rect = None;
                 self.annotate_mode = false;
                 self.flash_hud(HudIcon::Play, format!("Reverse {}×", r.abs()));
-                cx.notify();
             }
-            Some(Err(())) => {
-                self.seek_by(-5.0, cx);
+            ShuttleReverseOutcome::FallbackSeek => {
+                if !self.is_scrubbing {
+                    self.persist_active_position();
+                }
+                if self.sidebar_tab == SidebarTab::Transcript {
+                    self.sync_transcript_to_playhead();
+                }
                 self.flash_hud(HudIcon::Pause, "Jump -5s");
-                cx.notify();
             }
-            None => {}
         }
+        cx.notify();
     }
 
     fn shuttle_stop(&mut self, cx: &mut Context<Self>) {
-        if self.active_tab().load_error.is_some() {
+        if !self.active_tab_mut().playback.shuttle_stop() {
             return;
         }
-        if let Some(player) = &mut self.active_tab_mut().player {
-            player.pause();
-            player.set_rate(1.0);
-        }
-        self.active_tab_mut().is_playing = false;
         self.persist_active_position();
         self.flash_hud(HudIcon::Pause, "Paused");
         cx.notify();
     }
 
     fn step_speed(&mut self, dir: i32, cx: &mut Context<Self>) {
-        if self.active_tab().load_error.is_some() {
-            return;
-        }
-        let speeds: &[f32] = &[0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
-        let new_rate = if let Some(player) = &mut self.active_tab_mut().player {
-            let cur = player.rate();
-            let idx = speeds
-                .iter()
-                .enumerate()
-                .min_by(|(_, a), (_, b)| (*a - cur).abs().total_cmp(&(*b - cur).abs()))
-                .map(|(i, _)| i)
-                .unwrap_or(2);
-            let next_idx = if dir > 0 {
-                (idx + 1).min(speeds.len() - 1)
-            } else {
-                idx.saturating_sub(1)
-            };
-            let target = speeds[next_idx];
-            player.set_rate(target);
-            Some(target)
-        } else {
-            None
-        };
-        if let Some(r) = new_rate {
+        if let Some(r) = self.active_tab_mut().playback.step_speed(dir) {
             self.flash_hud(self.active_tab_hud_icon(), format!("Speed {r}×"));
             cx.notify();
         }
     }
 
     fn step_frame(&mut self, frames: f64, cx: &mut Context<Self>) {
-        if self.active_tab().load_error.is_some() {
+        if !self.active_tab_mut().playback.step_frame(frames) {
             return;
         }
-        self.active_tab_mut().pause();
-        self.seek_by(frames / 30.0, cx);
+        if !self.is_scrubbing {
+            self.persist_active_position();
+        }
+        if self.sidebar_tab == SidebarTab::Transcript {
+            self.sync_transcript_to_playhead();
+        }
+        cx.notify();
     }
 
     fn mark_in(&mut self, cx: &mut Context<Self>) {
-        let t = self.active_tab().current_time;
+        let t = self.active_tab().current_time();
         {
             let tab = self.active_tab_mut();
             tab.locked_start_sec = Some(t);
@@ -1558,7 +1254,7 @@ impl ReviewApp {
     }
 
     fn mark_out(&mut self, cx: &mut Context<Self>) {
-        let t = self.active_tab().current_time;
+        let t = self.active_tab().current_time();
         {
             let tab = self.active_tab_mut();
             match tab.locked_start_sec {
@@ -1583,26 +1279,9 @@ impl ReviewApp {
     }
 
     fn seek_to(&mut self, target: f64, cx: &mut Context<Self>) {
-        if self.active_tab().load_error.is_some() {
-            return;
-        }
         let keep_playing = self.is_scrubbing && self.resume_after_scrub;
-        let tab = self.active_tab_mut();
-        let clamped = target.clamp(0.0, tab.duration.max(0.0));
-        tab.pending_restore_sec = None;
-        tab.current_time = clamped;
-        if tab.duration > 0.1 && clamped >= tab.duration - 0.015 {
-            tab.is_playing = false;
-            tab.is_at_end = true;
-        } else {
-            tab.is_at_end = false;
-        }
-        if let Some(player) = &tab.player {
-            if keep_playing {
-                player.seek_and_play(clamped);
-            } else {
-                player.seek(clamped);
-            }
+        if !self.active_tab_mut().playback.seek_to(target, keep_playing) {
+            return;
         }
         if !self.is_scrubbing {
             self.persist_active_position();
@@ -1614,7 +1293,7 @@ impl ReviewApp {
     }
 
     fn seek_by(&mut self, delta: f64, cx: &mut Context<Self>) {
-        let cur = self.active_tab().current_time;
+        let cur = self.active_tab().current_time();
         self.seek_to(cur + delta, cx);
     }
 
@@ -1626,14 +1305,7 @@ impl ReviewApp {
             .find(|f| f.id == item_id)
             .cloned();
         if let Some(item) = found {
-            let time_label = match item.end_sec {
-                Some(en) if en > item.timestamp_sec + 0.05 => format!(
-                    "{} – {}",
-                    format_timecode(item.timestamp_sec),
-                    format_timecode(en)
-                ),
-                _ => format_timecode(item.timestamp_sec),
-            };
+            let time_label = format_time_range(item.timestamp_sec, item.end_sec, " – ");
             {
                 let tab = self.active_tab_mut();
                 tab.selected_feedback_id = Some(item.id);
@@ -1675,7 +1347,7 @@ impl ReviewApp {
                 _ => false,
             };
             if !has_range {
-                tab.locked_start_sec = Some(tab.current_time);
+                tab.locked_start_sec = Some(tab.current_time());
                 tab.locked_end_sec = None;
             }
         }
@@ -1711,9 +1383,12 @@ impl ReviewApp {
 
     fn refresh_db_lists(&mut self) {
         let vid = self.active_tab().video_id;
-        let items = self.db.list_feedback(vid).unwrap_or_default();
+        let items = self
+            .store
+            .list_comments(vid, CommentFilter::all())
+            .unwrap_or_default();
         self.active_tab_mut().feedback = items;
-        self.videos = self.db.list_videos().unwrap_or_default();
+        self.videos = self.store.list_videos().unwrap_or_default();
     }
 
     fn save_current_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1732,25 +1407,16 @@ impl ReviewApp {
         } else {
             "Annotated region".to_string()
         };
-        let (vid, ts, end_sec, cut_id, layout, source_sec) = {
+        let (vid, video_path, ts, end_sec, entries) = {
             let tab = self.active_tab();
-            let ts = tab.locked_start_sec.unwrap_or(tab.current_time);
-            let end_sec = tab.locked_end_sec.filter(|&e| e > ts + 0.05);
-            let (cut_id, layout, source_sec) =
-                if let Some((entry, src)) = resolve_entry_at(&tab.entries, ts) {
-                    (
-                        Some(entry.id.clone()),
-                        if entry.layout.is_empty() {
-                            None
-                        } else {
-                            Some(entry.layout.clone())
-                        },
-                        Some(src),
-                    )
-                } else {
-                    (None, None, None)
-                };
-            (tab.video_id, ts, end_sec, cut_id, layout, source_sec)
+            let ts = tab.locked_start_sec.unwrap_or(tab.current_time());
+            (
+                tab.video_id,
+                tab.video_path.clone(),
+                ts,
+                tab.locked_end_sec,
+                tab.entries.clone(),
+            )
         };
         let att_str = pending_att
             .as_ref()
@@ -1758,21 +1424,23 @@ impl ReviewApp {
         let tag = FEEDBACK_TAGS[self.selected_tag_idx];
 
         let new_id = self
-            .db
-            .insert_feedback(
+            .store
+            .add_comment(
                 vid,
-                ts,
-                end_sec,
-                tag,
-                &text,
-                cut_id.as_deref(),
-                layout.as_deref(),
-                source_sec,
-                false,
-                att_str.as_deref(),
-                pending_rect,
+                &video_path,
+                Some(&entries),
+                NewComment {
+                    timestamp_sec: ts,
+                    end_sec,
+                    tag,
+                    text: &text,
+                    attachment_path: att_str.as_deref(),
+                    rect: pending_rect,
+                    resolved: false,
+                },
             )
-            .ok();
+            .ok()
+            .map(|item| item.id);
         self.refresh_db_lists();
 
         self.comment_input
@@ -1794,7 +1462,7 @@ impl ReviewApp {
     }
 
     fn toggle_resolved(&mut self, id: i64, cx: &mut Context<Self>) {
-        let _ = self.db.toggle_resolved(id);
+        let _ = self.store.toggle_resolved(id);
         self.expanded_resolved_ids.remove(&id);
         self.refresh_db_lists();
         cx.notify();
@@ -1815,7 +1483,7 @@ impl ReviewApp {
             .find(|f| f.id == id)
             .cloned();
         let vid = self.active_tab().video_id;
-        let _ = self.db.delete_feedback(id);
+        let _ = self.store.delete_comment(id);
         self.expanded_resolved_ids.remove(&id);
         if self.active_tab().selected_feedback_id == Some(id) {
             self.active_tab_mut().selected_feedback_id = None;
@@ -1831,22 +1499,7 @@ impl ReviewApp {
 
     fn undo_delete_feedback(&mut self, cx: &mut Context<Self>) {
         if let Some((vid, item)) = self.last_deleted_note.take() {
-            let restored_id = self
-                .db
-                .insert_feedback(
-                    vid,
-                    item.timestamp_sec,
-                    item.end_sec,
-                    &item.tag,
-                    &item.text,
-                    item.cut_id.as_deref(),
-                    item.layout.as_deref(),
-                    item.source_sec,
-                    item.resolved,
-                    item.attachment_path.as_deref(),
-                    item.rect,
-                )
-                .ok();
+            let restored_id = self.store.restore_comment(vid, &item).ok();
             self.refresh_db_lists();
             if self.active_tab().video_id == vid {
                 self.active_tab_mut().selected_feedback_id = restored_id;
@@ -1869,7 +1522,9 @@ impl ReviewApp {
             return;
         }
         let tab = self.active_tab();
-        let prompt = build_agent_prompt(self.db.path(), &tab.video_path, &tab.feedback);
+        let prompt = self
+            .store
+            .format_review_prompt(&tab.video_path, &tab.feedback);
         cx.write_to_clipboard(ClipboardItem::new_string(prompt));
         self.copied_until = Some(Instant::now() + Duration::from_secs(2));
         let noun = if open_count == 1 { "note" } else { "notes" };
@@ -1908,7 +1563,7 @@ impl ReviewApp {
         let b = self.scrubber_bounds.get();
         let track_x = f32::from(b.origin.x) + 12.0;
         let track_w = f32::from(b.size.width) - 24.0;
-        let duration = self.active_tab().duration;
+        let duration = self.active_tab().duration();
         if track_w <= 1.0 || duration <= 0.0 {
             return None;
         }
@@ -1920,7 +1575,7 @@ impl ReviewApp {
         let b = self.scrubber_bounds.get();
         let track_x = f32::from(b.origin.x) + 12.0;
         let track_w = f32::from(b.size.width) - 24.0;
-        let duration = self.active_tab().duration;
+        let duration = self.active_tab().duration();
         if track_w <= 1.0 || duration <= 0.0 {
             return None;
         }
@@ -1951,7 +1606,7 @@ impl ReviewApp {
     }
 
     fn note_near_time(&self, sec: f64) -> Option<&FeedbackItem> {
-        let dur = self.active_tab().duration.max(1.0);
+        let dur = self.active_tab().duration().max(1.0);
         let window_sec = (dur * 0.012).clamp(0.8, 12.0);
         self.active_tab()
             .feedback
@@ -2011,7 +1666,7 @@ impl ReviewApp {
         let copied = self.copied_until.is_some();
         let compact = win_w < 1100.0;
         let is_dark = mode == ThemeMode::Dark;
-        let has_error = active_tab.load_error.is_some();
+        let has_error = active_tab.load_error().is_some();
         // Single-primary discipline: step Copy Notes down while drafting or when error Retry leads!
         let drafting = self.draft_ready_to_save(cx);
         let copy_is_primary = open_count > 0 && !drafting && !copied && !has_error;
@@ -2398,7 +2053,7 @@ impl ReviewApp {
             || self.rect_drag.is_some()
             || tab.pending_rect.is_some()
             || tab.active_view_rect.is_some()
-            || tab.load_error.is_some();
+            || tab.load_error().is_some();
 
         let show_transient = self.hud_until.is_some() && !suppressing;
 
@@ -2708,8 +2363,8 @@ impl ReviewApp {
         let entries = tab.entries.clone();
         let feedback = tab.feedback.clone();
         let active_note_id = tab.active_note_id();
-        let duration = tab.duration.max(0.001);
-        let current_time = tab.current_time;
+        let duration = tab.duration().max(0.001);
+        let current_time = tab.current_time();
         let selected_range = match (tab.locked_start_sec, tab.locked_end_sec) {
             (Some(st), Some(en)) if en > st + 0.02 => Some((st, en)),
             _ => None,
@@ -2828,7 +2483,9 @@ impl ReviewApp {
                             .child({
                                 #[cfg(target_os = "macos")]
                                 {
-                                    if let Some(frame) = self.hover_frame.clone() {
+                                    if let Some(frame) =
+                                        self.hover_frame.as_ref().and_then(VideoFrame::pixel_buffer)
+                                    {
                                         surface(frame)
                                             .size_full()
                                             .object_fit(ObjectFit::Contain)
@@ -3092,12 +2749,10 @@ impl ReviewApp {
                                             this.hover_preview_seq.wrapping_add(1);
                                     }
                                     this.hover_time_sec = Some(ht);
-                                    if let Some(p) = &this.active_tab().player {
-                                        p.request_preview(ht);
-                                    }
+                                    this.active_tab().playback.request_preview(ht);
                                 }
                                 this.is_scrubbing = true;
-                                this.resume_after_scrub = this.active_tab().is_playing;
+                                this.resume_after_scrub = this.active_tab().is_playing();
                                 this.is_range_selecting = false;
                                 this.range_anchor_sec = None;
                                 this.active_tab_mut().selected_feedback_id = None;
@@ -3120,9 +2775,7 @@ impl ReviewApp {
                                         this.hover_preview_seq.wrapping_add(1);
                                 }
                                 this.hover_time_sec = Some(ht);
-                                if let Some(p) = &this.active_tab().player {
-                                    p.request_preview(ht);
-                                }
+                                this.active_tab().playback.request_preview(ht);
                             }
                         }
                         if this.is_range_selecting {
@@ -3405,13 +3058,13 @@ impl ReviewApp {
     ) -> impl IntoElement {
         let mode = t.mode;
         let tab = self.active_tab();
-        let rate = tab.player.as_ref().map(|p| p.rate()).unwrap_or(1.0);
+        let rate = tab.playback.rate();
         let compact = win_w < 1120.0;
         let ultra_compact = win_w < 1020.0;
 
-        let (btn_icon, btn_label) = if tab.is_playing {
+        let (btn_icon, btn_label) = if tab.is_playing() {
             (HudIcon::Pause, "Pause")
-        } else if tab.is_at_end {
+        } else if tab.is_at_end() {
             (HudIcon::Replay, "Replay")
         } else {
             (HudIcon::Play, "Play")
@@ -3508,13 +3161,13 @@ impl ReviewApp {
                                 div()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(t.foreground)
-                                    .child(format_timecode(tab.current_time)),
+                                    .child(format_timecode(tab.current_time())),
                             )
                             .child(div().text_color(t.subtle_foreground).child("/"))
                             .child(
                                 div()
                                     .text_color(t.muted_foreground)
-                                    .child(format_timecode(tab.duration)),
+                                    .child(format_timecode(tab.duration())),
                             ),
                     )
                     // Unified segmented stepper (-5s | -1f | +1f | +5s)
@@ -3670,7 +3323,7 @@ impl ReviewApp {
                                         .flex()
                                         .flex_col()
                                         .gap_0p5()
-                                        .children(SPEEDS.iter().enumerate().map(|(idx, &sp)| {
+                                        .children(PLAYBACK_SPEEDS.iter().enumerate().map(|(idx, &sp)| {
                                             let active = (rate - sp).abs() < 0.05;
                                             div()
                                                 .id(("speed-opt", idx))
@@ -3695,11 +3348,7 @@ impl ReviewApp {
                                                 })
                                                 .cursor(CursorStyle::PointingHand)
                                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                                    if let Some(p) =
-                                                        &mut this.active_tab_mut().player
-                                                    {
-                                                        p.set_rate(sp);
-                                                    }
+                                                    this.active_tab_mut().playback.set_speed(sp);
                                                     this.show_speed_menu = false;
                                                     this.flash_hud(
                                                         this.active_tab_hud_icon(),
@@ -3785,7 +3434,7 @@ impl ReviewApp {
         let is_light = mode == ThemeMode::Light;
         let tab = self.active_tab();
         let compact = win_w < 1080.0;
-        let start_ts = tab.locked_start_sec.unwrap_or(tab.current_time);
+        let start_ts = tab.locked_start_sec.unwrap_or(tab.current_time());
         let has_range = matches!(tab.locked_end_sec, Some(en) if en > start_ts + 0.05);
         let range_label = match tab.locked_end_sec {
             Some(en) if en > start_ts + 0.05 => {
@@ -3910,7 +3559,7 @@ impl ReviewApp {
                                                     return;
                                                 }
                                                 let tab = this.active_tab_mut();
-                                                tab.locked_start_sec = Some(tab.current_time);
+                                                tab.locked_start_sec = Some(tab.current_time());
                                                 cx.notify();
                                             }))
                                             .child("In"),
@@ -3940,11 +3589,12 @@ impl ReviewApp {
                                                     return;
                                                 }
                                                 let tab = this.active_tab_mut();
+                                                let cur = tab.current_time();
                                                 if tab.locked_start_sec.is_none() {
                                                     tab.locked_start_sec =
-                                                        Some((tab.current_time - 2.0).max(0.0));
+                                                        Some((cur - 2.0).max(0.0));
                                                 }
-                                                tab.locked_end_sec = Some(tab.current_time);
+                                                tab.locked_end_sec = Some(cur);
                                                 cx.notify();
                                             }))
                                             .child("Out"),
@@ -4563,7 +4213,7 @@ impl ReviewApp {
         let tab = self.active_tab();
         let feedback = &tab.feedback;
         let active_note_id = tab.active_note_id();
-        let cur_time_str = format_timecode(tab.current_time);
+        let cur_time_str = format_timecode(tab.current_time());
 
         let open_items: Vec<(usize, &FeedbackItem)> = feedback
             .iter()
@@ -5136,7 +4786,7 @@ impl ReviewApp {
     fn render_transcript_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme();
         let tab = self.active_tab();
-        let cur_t = tab.current_time;
+        let cur_t = tab.current_time();
         let active_idx = tab.active_transcript_idx();
         let query = self.search_input.read(cx).text().trim().to_lowercase();
         let has_query = !query.is_empty();
@@ -6043,14 +5693,14 @@ impl Render for ReviewApp {
         let cinema_theme = ShadcnTheme::dark();
         let win_w = f32::from(window.viewport_size().width).max(960.0);
         let tab = self.active_tab();
-        let load_error = tab.load_error.clone();
+        let load_error = tab.load_error().map(ToOwned::to_owned);
         let has_error = load_error.is_some();
         let active_filename = tab.parent_and_filename();
 
         // Smooth fullscreen dock idle fade-out (1.9s..2.25s idle while playing)
         let fs_dock_opacity = if !self.video_fullscreen {
             0.0
-        } else if !tab.is_playing
+        } else if !tab.is_playing()
             || self.is_scrubbing
             || self.is_range_selecting
             || self.show_speed_menu
@@ -6207,7 +5857,7 @@ impl Render for ReviewApp {
                                         MouseButton::Left,
                                         cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                                             this.close_popovers();
-                                            if this.active_tab().load_error.is_some() {
+                                            if this.active_tab().load_error().is_some() {
                                                 return;
                                             }
                                             if let Some((nx, ny)) =
@@ -6228,7 +5878,7 @@ impl Render for ReviewApp {
                                                         tab.active_view_rect = None;
                                                         if tab.locked_start_sec.is_none() {
                                                             tab.locked_start_sec =
-                                                                Some(tab.current_time);
+                                                                Some(tab.current_time());
                                                         }
                                                     }
                                                     this.rect_drag = Some(RectDragMode::Create {
@@ -6363,13 +6013,10 @@ impl Render for ReviewApp {
                                                                 .cursor(CursorStyle::PointingHand)
                                                                 .on_click(cx.listener(
                                                                     |this, _, _, cx| {
-                                                                        let root = this
-                                                                            .project_root
-                                                                            .clone();
                                                                         let idx =
                                                                             this.active_tab_idx;
                                                                         this.tabs[idx]
-                                                                            .reload(&root, &this.db);
+                                                                            .reload(&this.store);
                                                                         cx.notify();
                                                                     },
                                                                 ))
@@ -6403,8 +6050,11 @@ impl Render for ReviewApp {
                                         } else {
                                             #[cfg(target_os = "macos")]
                                             {
-                                                if let Some(frame) =
-                                                    self.active_tab().current_frame.clone()
+                                                if let Some(frame) = self
+                                                    .active_tab()
+                                                    .playback
+                                                    .current_frame()
+                                                    .and_then(VideoFrame::pixel_buffer)
                                                 {
                                                     surface(frame)
                                                         .size_full()
@@ -6588,8 +6238,8 @@ fn bundled_project_root() -> Option<PathBuf> {
 
 /// Most recently opened video that still exists, else the studio's default render.
 fn default_video_path(project_root: &Path) -> PathBuf {
-    ReviewDb::open(project_root)
-        .and_then(|db| db.list_videos())
+    ReviewStore::open(project_root)
+        .and_then(|store| store.list_videos())
         .unwrap_or_default()
         .into_iter()
         .map(|video| video.path)

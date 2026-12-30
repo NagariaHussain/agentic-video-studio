@@ -28,6 +28,7 @@ from common import (
     run_cmd,
     save_json,
 )
+from timeline import check_silent_actions_preserved
 
 
 def render_boundary_qc(video_path: Path, cut_sec: float, label: str, out_png: Path) -> None:
@@ -100,35 +101,6 @@ def render_boundary_qc(video_path: Path, cut_sec: float, label: str, out_png: Pa
     cut_x = int(round(((cut_sec - win_start) / win_dur) * 1440))
     draw.line([(cut_x, 32), (cut_x, 280)], fill=(244, 63, 94), width=3)
     canvas.save(out_png)
-
-
-def check_silent_actions_preserved(manifest: dict[str, Any], edl: dict[str, Any]) -> list[dict[str, Any]]:
-    """Flag any SILENT_ACTION interval that was dropped without explicit opt-out."""
-    cuts = edl.get("cuts", [])
-    dropped: list[dict[str, Any]] = []
-    for s in manifest.get("silences", []):
-        if s.get("classification") != "SILENT_ACTION":
-            continue
-        st, en = float(s["start"]), float(s["end"])
-        dur = max(0.01, en - st)
-        covered = 0.0
-        for c in cuts:
-            ov = max(0.0, min(en, float(c["end"])) - max(st, float(c["start"])))
-            covered += ov
-        coverage_ratio = covered / dur
-        explicitly_allowed = s["id"] in (edl.get("allow_drop_silent_actions") or [])
-        if coverage_ratio < 0.65 and not explicitly_allowed:
-            dropped.append(
-                {
-                    "id": s["id"],
-                    "start": st,
-                    "end": en,
-                    "motion_score": s.get("motion_score"),
-                    "coverage_ratio": round(coverage_ratio, 3),
-                    "preview_strip": s.get("preview_strip"),
-                }
-            )
-    return dropped
 
 
 def main() -> None:

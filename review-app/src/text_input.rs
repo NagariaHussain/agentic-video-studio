@@ -278,7 +278,7 @@ impl TextInput {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if crate::player::has_clipboard_image() {
+        if crate::platform::has_clipboard_image() {
             cx.emit(TextInputEvent::PasteImage);
             return;
         }
