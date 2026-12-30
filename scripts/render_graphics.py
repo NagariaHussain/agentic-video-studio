@@ -21,6 +21,7 @@ from common import (
     run_cmd,
     save_json,
 )
+from timeline import normalize_edl
 
 
 def materialize_composition(
@@ -140,19 +141,19 @@ def main() -> None:
 
     ensure_dirs()
     brand = load_brand()
-    edl = load_json(Path(args.edl))
+    edl = normalize_edl(load_json(Path(args.edl)))
     fps = int(brand["canvas"]["fps"])
     rendered: dict[str, Any] = {}
 
     # 1. Intro (full-screen MP4)
-    intro = edl.get("intro")
+    intro = edl["intro"]
     if intro:
-        cid = "intro"
+        cid = intro["id"]
         html = materialize_composition(
             cid,
-            intro.get("template", "intro"),
-            float(intro.get("duration", 4.0)),
-            intro.get("props", {}),
+            intro["template"],
+            intro["duration"],
+            intro["props"],
             brand,
             custom_html=intro.get("html_path"),
         )
@@ -164,13 +165,13 @@ def main() -> None:
             rendered[cid] = {"id": cid, "html": str(html), "path": str(out_mp4.resolve()), "format": "mp4", "duration": info["duration"]}
 
     # 2. Full-screen Explainer Inserts (between cuts)
-    for idx, ins in enumerate(edl.get("inserts", [])):
-        cid = ins.get("id") or f"insert_{idx+1:02d}"
+    for ins in edl["inserts"]:
+        cid = ins["id"]
         html = materialize_composition(
             cid,
-            ins.get("template", "explainer"),
-            float(ins.get("duration", 4.5)),
-            ins.get("props", {}),
+            ins["template"],
+            ins["duration"],
+            ins["props"],
             brand,
             custom_html=ins.get("html_path"),
         )
@@ -182,16 +183,16 @@ def main() -> None:
             rendered[cid] = {"id": cid, "html": str(html), "path": str(out_mp4.resolve()), "format": "mp4", "duration": info["duration"]}
 
     # 3. Transparent Alpha Overlays (lower-thirds, callouts on top of footage)
-    for idx, ov in enumerate(edl.get("overlays", [])):
-        cid = ov.get("id") or f"overlay_{idx+1:02d}"
-        is_alpha = bool(ov.get("alpha", True))
+    for ov in edl["overlays"]:
+        cid = ov["id"]
+        is_alpha = ov["alpha"]
         fmt = "webm" if is_alpha else "mp4"
         ext = "webm" if is_alpha else "mp4"
         html = materialize_composition(
             cid,
-            ov.get("template", "lower-third"),
-            float(ov.get("duration", 4.0)),
-            ov.get("props", {}),
+            ov["template"],
+            ov["duration"],
+            ov["props"],
             brand,
             custom_html=ov.get("html_path"),
         )

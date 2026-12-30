@@ -22,6 +22,7 @@ from common import (
     run_cmd,
     save_json,
 )
+from timeline import iter_edl_sfx_specs
 
 ISOLATION_URL = "https://api.elevenlabs.io/v1/audio-isolation"
 SFX_URL = "https://api.elevenlabs.io/v1/sound-generation"
@@ -254,24 +255,9 @@ def collect_edl_sfx(edl_path: Path, api_key: str) -> dict[str, str]:
     edl = load_json(edl_path)
     sfx_map: dict[str, str] = {}
 
-    def handle(spec: Any, key: str) -> None:
-        if not spec:
-            return
-        if isinstance(spec, str):
-            prompt, dur = spec, 1.0
-        else:
-            prompt = spec.get("prompt")
-            dur = float(spec.get("duration_seconds", 1.0))
-        if prompt:
-            path = generate_sfx(prompt, dur, api_key)
-            sfx_map[key] = str(path.resolve())
-
-    if edl.get("intro"):
-        handle(edl["intro"].get("sfx"), "intro")
-    for idx, ins in enumerate(edl.get("inserts", [])):
-        handle(ins.get("sfx"), f"insert:{ins.get('id', idx)}")
-    for idx, ov in enumerate(edl.get("overlays", [])):
-        handle(ov.get("sfx"), f"overlay:{ov.get('id', idx)}")
+    for key, prompt, dur in iter_edl_sfx_specs(edl):
+        path = generate_sfx(prompt, dur, api_key)
+        sfx_map[key] = str(path.resolve())
 
     save_json(WORK_DIR / "sfx_manifest.json", sfx_map)
     return sfx_map

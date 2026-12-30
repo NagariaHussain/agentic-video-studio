@@ -31,6 +31,13 @@ from common import (
     run_cmd,
     save_json,
 )
+from timeline import (
+    atempo_chain,
+    build_ass_captions,
+    check_silent_actions_preserved,
+    normalize_edl,
+    resolve_timeline,
+)
 
 
 def make_rounded_pip_masks(brand: dict[str, Any]) -> tuple[Path, Path]:
@@ -199,20 +206,6 @@ def pip_xy(brand: dict[str, Any], box_w: int | None = None, box_h: int | None = 
     if corner == "top-left":
         return mx, my
     return cw - pw - mx, ch - ph - my
-
-
-def atempo_chain(speed: float) -> str:
-    """Build valid FFmpeg atempo filter chain (each filter supports 0.5..2.0)."""
-    parts: list[str] = []
-    rem = float(speed)
-    while rem > 2.0:
-        parts.append("atempo=2.0")
-        rem /= 2.0
-    while rem < 0.5:
-        parts.append("atempo=0.5")
-        rem /= 0.5
-    parts.append(f"atempo={rem:.4f}")
-    return ",".join(parts)
 
 
 def render_cut_segment(
@@ -468,116 +461,32 @@ def normalize_graphic_segment(graphic_mp4: Path, out_seg: Path, brand: dict[str,
     return ffprobe_info(out_seg)["duration"]
 
 
-def map_words_to_output(words: list[dict[str, Any]], timeline_entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Project source word timestamps onto exact output timeline timestamps."""
-    mapped: list[dict[str, Any]] = []
-    for entry in timeline_entries:
-        if entry["kind"] != "cut":
-            continue
-        s0, s1 = entry["source_start"], entry["source_end"]
-        o0 = entry["output_start"]
-        spd = entry.get("speed", 1.0)
-        for w in words:
-            ws, we = float(w["start"]), float(w["end"])
-            if we <= s0 or ws >= s1:
-                continue
-            cs = max(ws, s0)
-            ce = min(we, s1)
-            if ce - cs < 0.02:
-                continue
-            mapped.append(
-                {
-                    "word": w["word"],
-                    "start": round(o0 + (cs - s0) / spd, 3),
-                    "end": round(o0 + (ce - s0) / spd, 3),
-                    "speaker": w.get("speaker", "S0"),
-                    "cut_id": entry["id"],
-                }
-            )
-    return mapped
-
-
-def resolve_overlay_start(ov: dict[str, Any], mapped_words: list[dict[str, Any]]) -> float:
-    """Resolve overlay start time either directly (`at_output_sec`) or anchored to a payoff word."""
-    if ov.get("at_output_sec") is not None:
-        return max(0.0, float(ov["at_output_sec"]))
-    anchor = (ov.get("anchor_word") or "").strip().lower()
-    reveal = float(ov.get("reveal_sec", 0.35))
-    if anchor:
-        for w in mapped_words:
-            clean = w["word"].lower().strip(".,!?;:\"'()[]")
-            if clean == anchor or anchor in clean:
-                return max(0.0, round(float(w["start"]) - reveal, 3))
-    return 0.0
-
-
-def fmt_ass_time(sec: float) -> str:
-    sec = max(0.0, sec)
-    h = int(sec // 3600)
-    m = int((sec % 3600) // 60)
-    s = sec % 60
-    return f"{h}:{m:02d}:{s:05.2f}"
-
-
-def write_ass_captions(mapped_words: list[dict[str, Any]], brand: dict[str, Any], ass_path: Path) -> None:
-    cw, ch = int(brand["canvas"]["width"]), int(brand["canvas"]["height"])
-    cap = brand["captions"]
-    font = cap.get("font_name", "DejaVu Sans")
-    size = int(cap.get("font_size", 52))
-    margin_v = int(cap.get("margin_bottom", 64))
-    max_words = int(cap.get("max_words_per_line", 5))
-
-    header = f"""[Script Info]
-ScriptType: v4.00+
-PlayResX: {cw}
-PlayResY: {ch}
-WrapStyle: 0
-
-[V4+ Styles]
-Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,{font},{size},&H00FFFFFF,&H0038BDF8,&H00121826,&H900B0F19,1,0,0,0,100,100,0,0,1,4,2,2,80,80,{margin_v},1
-
-[Events]
-Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-"""
-    lines = [header]
-    # Filter out synthetic offline placeholders like [speech_segment_1]
-    clean_words = [w for w in mapped_words if not (w["word"].startswith("[") and w["word"].endswith("]"))]
-
-    chunks: list[list[dict[str, Any]]] = []
-    cur: list[dict[str, Any]] = []
-    for w in clean_words:
-        if cur:
-            prev = cur[-1]
-            crossed_cut = w.get("cut_id") != prev.get("cut_id")
-            ended_sentence = prev["word"].endswith((".", "?", "!"))
-            if len(cur) >= max_words or (w["start"] - prev["end"]) > 0.55 or crossed_cut or ended_sentence:
-                chunks.append(cur)
-                cur = []
-        cur.append(w)
-    if cur:
-        chunks.append(cur)
-
-    for chunk in chunks:
-        st = chunk[0]["start"]
-        en = max(st + 0.25, chunk[-1]["end"])
-        text = " ".join(w["word"] for w in chunk).replace("{", "").replace("}", "")
-        lines.append(f"Dialogue: 0,{fmt_ass_time(st)},{fmt_ass_time(en)},Default,,0,0,0,,{text}")
-
-    ass_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description="Assemble final edited MP4 from work/edl.json")
     parser.add_argument("--edl", default=str(WORK_DIR / "edl.json"))
     parser.add_argument("--output", default=str(OUTPUT_DIR / "final.mp4"))
     parser.add_argument("--no-captions", action="store_true")
+    parser.add_argument(
+        "--strict-silent-guard",
+        action="store_true",
+        help="Abort before rendering if any SILENT_ACTION interval is dropped without opt-out",
+    )
     args = parser.parse_args()
 
     ensure_dirs()
     brand = load_brand()
     manifest = load_json(WORK_DIR / "manifest.json")
-    edl = load_json(Path(args.edl))
+    edl = normalize_edl(load_json(Path(args.edl)))
+
+    # Pre-render Visual-Activity Silence Guard (catches dropped demos before FFmpeg runs)
+    dropped_silent = check_silent_actions_preserved(manifest, edl)
+    if dropped_silent:
+        ids = ", ".join(d["id"] for d in dropped_silent)
+        msg = f"[assemble] WARN: {len(dropped_silent)} SILENT_ACTION window(s) dropped without opt-out ({ids})"
+        if args.strict_silent_guard:
+            raise RuntimeError(msg)
+        print(msg)
+
     audio_meta = load_json(WORK_DIR / "audio_meta.json") if (WORK_DIR / "audio_meta.json").exists() else {}
     graphics_manifest = load_json(WORK_DIR / "graphics_manifest.json") if (WORK_DIR / "graphics_manifest.json").exists() else {}
     sfx_manifest = load_json(WORK_DIR / "sfx_manifest.json") if (WORK_DIR / "sfx_manifest.json").exists() else {}
@@ -593,42 +502,27 @@ def main() -> None:
         else None
     )
 
-    timeline_entries: list[dict[str, Any]] = []
     seg_files: list[Path] = []
-    sfx_events: list[dict[str, Any]] = []
-    cursor = 0.0
+    actual_durations: dict[str, float] = {}
 
     # 1. Optional Intro
-    if edl.get("intro") and "intro" in graphics_manifest:
+    if edl["intro"] and "intro" in graphics_manifest:
         intro_seg = seg_dir / "000_intro.mkv"
-        dur = normalize_graphic_segment(Path(graphics_manifest["intro"]["path"]), intro_seg, brand)
-        seg_files.append(intro_seg)
-        timeline_entries.append(
-            {
-                "id": "intro",
-                "kind": "intro",
-                "output_start": round(cursor, 4),
-                "output_end": round(cursor + dur, 4),
-                "duration": dur,
-                "graphic_path": graphics_manifest["intro"]["path"],
-            }
+        actual_durations["intro"] = normalize_graphic_segment(
+            Path(graphics_manifest["intro"]["path"]), intro_seg, brand
         )
-        if "intro" in sfx_manifest:
-            sfx_events.append({"path": sfx_manifest["intro"], "at_sec": cursor + 0.05, "gain_db": float(brand["audio"].get("sfx_gain_db", -12.0))})
-        cursor += dur
+        seg_files.append(intro_seg)
 
     # Index full-screen inserts by after_cut_id
     inserts_by_cut: dict[str, list[dict[str, Any]]] = {}
-    for idx, ins in enumerate(edl.get("inserts", [])):
-        ins_copy = dict(ins)
-        ins_copy["_id"] = ins.get("id") or f"insert_{idx+1:02d}"
-        inserts_by_cut.setdefault(str(ins.get("after_cut_id", "")), []).append(ins_copy)
+    for ins in edl["inserts"]:
+        inserts_by_cut.setdefault(ins["after_cut_id"], []).append(ins)
 
     # 2. Render every cut segment + interleaved full-screen explainer inserts
-    for idx, cut in enumerate(edl.get("cuts", []), 1):
-        cid = str(cut.get("id") or f"cut_{idx:02d}")
+    for idx, cut in enumerate(edl["cuts"], 1):
+        cid = cut["id"]
         seg_path = seg_dir / f"{idx:03d}_{cid}.mkv"
-        dur = render_cut_segment(
+        actual_durations[cid] = render_cut_segment(
             cut,
             seg_path,
             manifest=manifest,
@@ -639,44 +533,16 @@ def main() -> None:
             glass_assets=glass_assets,
         )
         seg_files.append(seg_path)
-        timeline_entries.append(
-            {
-                "id": cid,
-                "kind": "cut",
-                "layout": cut.get("layout", "source"),
-                "speed": float(cut.get("speed", 1.0)),
-                "source_start": float(cut["start"]),
-                "source_end": float(cut["end"]),
-                "output_start": round(cursor, 4),
-                "output_end": round(cursor + dur, 4),
-                "duration": dur,
-                "beat": cut.get("beat", ""),
-            }
-        )
-        cursor += dur
 
         for ins in inserts_by_cut.get(cid, []):
-            iid = ins["_id"]
+            iid = ins["id"]
             if iid not in graphics_manifest:
                 continue
             ins_seg = seg_dir / f"{idx:03d}_{iid}.mkv"
-            idur = normalize_graphic_segment(Path(graphics_manifest[iid]["path"]), ins_seg, brand)
-            seg_files.append(ins_seg)
-            timeline_entries.append(
-                {
-                    "id": iid,
-                    "kind": "insert",
-                    "after_cut_id": cid,
-                    "output_start": round(cursor, 4),
-                    "output_end": round(cursor + idur, 4),
-                    "duration": idur,
-                    "graphic_path": graphics_manifest[iid]["path"],
-                }
+            actual_durations[iid] = normalize_graphic_segment(
+                Path(graphics_manifest[iid]["path"]), ins_seg, brand
             )
-            sfx_key = f"insert:{iid}"
-            if sfx_key in sfx_manifest:
-                sfx_events.append({"path": sfx_manifest[sfx_key], "at_sec": cursor + 0.05, "gain_db": float(brand["audio"].get("sfx_gain_db", -12.0))})
-            cursor += idur
+            seg_files.append(ins_seg)
 
     if not seg_files:
         raise RuntimeError("EDL produced zero segments. Check work/edl.json `cuts`.")
@@ -704,36 +570,26 @@ def main() -> None:
         ]
     )
 
-    mapped_words = map_words_to_output(words, timeline_entries)
+    resolved = resolve_timeline(
+        edl,
+        graphics_manifest=graphics_manifest,
+        sfx_manifest=sfx_manifest,
+        words=words,
+        actual_durations=actual_durations,
+        sfx_gain_db=float(brand["audio"].get("sfx_gain_db", -12.0)),
+    )
+    timeline_entries = resolved["entries"]
+    cursor = resolved["expected_duration"]
+    mapped_words = resolved["mapped_words"]
+    resolved_overlays = resolved["overlays"]
+    sfx_events = resolved["sfx"]
     save_json(WORK_DIR / "words_output.json", mapped_words)
-
-    # 4. Resolve transparent overlays + captions + SFX in one clean final composite pass
-    resolved_overlays: list[dict[str, Any]] = []
-    for idx, ov in enumerate(edl.get("overlays", [])):
-        oid = ov.get("id") or f"overlay_{idx+1:02d}"
-        if oid not in graphics_manifest:
-            continue
-        start_t = resolve_overlay_start(ov, mapped_words)
-        g = graphics_manifest[oid]
-        resolved_overlays.append(
-            {
-                "id": oid,
-                "path": g["path"],
-                "format": g["format"],
-                "alpha": bool(g.get("alpha", True)),
-                "start_sec": start_t,
-                "duration": float(g["duration"]),
-            }
-        )
-        sfx_key = f"overlay:{oid}"
-        if sfx_key in sfx_manifest:
-            sfx_events.append({"path": sfx_manifest[sfx_key], "at_sec": start_t, "gain_db": float(brand["audio"].get("sfx_gain_db", -12.0))})
 
     captions_enabled = (not args.no_captions) and bool(edl.get("captions", {}).get("enabled", brand["captions"]["enabled"]))
     ass_path = WORK_DIR / "captions.ass"
     has_captions = False
     if captions_enabled and any(not (w["word"].startswith("[") and w["word"].endswith("]")) for w in mapped_words):
-        write_ass_captions(mapped_words, brand, ass_path)
+        ass_path.write_text(build_ass_captions(mapped_words, brand), encoding="utf-8")
         has_captions = True
 
     cmd_inputs: list[str] = ["-i", str(base_video)]
